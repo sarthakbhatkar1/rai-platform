@@ -7,6 +7,8 @@ defaulted to a real value.
 
 from __future__ import annotations
 
+import functools
+
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -65,9 +67,7 @@ class GuardrailSettings(BaseSettings):
     topic_model: str = Field(default="sentence-transformers/all-MiniLM-L6-v2")
 
 
-_settings: GuardrailSettings | None = None
-
-
+@functools.cache
 def get_settings() -> GuardrailSettings:
     """Return the process wide settings singleton.
 
@@ -75,7 +75,4 @@ def get_settings() -> GuardrailSettings:
         The cached :class:`GuardrailSettings` instance.
     """
 
-    global _settings
-    if _settings is None:
-        _settings = GuardrailSettings()
-    return _settings
+    return GuardrailSettings()

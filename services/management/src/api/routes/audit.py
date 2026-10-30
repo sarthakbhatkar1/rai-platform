@@ -12,6 +12,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
 from vanllm_commons.schemas.audit import AuditEvent
 
 from src.api.auth import ADMIN, SERVICE
@@ -36,6 +37,7 @@ async def ingest_audit_event(request: Request, event: AuditEvent) -> Response:
 
 @router.get("/v1/audit", response_model=list[AuditEventResponse], dependencies=ADMIN)
 async def query_audit(
+    *,
     tenant_id: str | None = Query(default=None),
     start: datetime | None = Query(default=None),
     end: datetime | None = Query(default=None),

@@ -54,7 +54,7 @@ class EventPublisher:
                 timeout=_PUBLISH_TIMEOUT_SECONDS,
             )
             _log.info("policy_invalidation_published", tenant_id=tenant_id, version=version)
-        except (RedisError, asyncio.TimeoutError) as exc:
+        except (TimeoutError, RedisError) as exc:
             _log.warning(
                 "policy_invalidation_publish_failed",
                 tenant_id=tenant_id,

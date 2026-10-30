@@ -7,15 +7,18 @@ import asyncio
 import pytest
 
 from vanllm_commons.errors import CircuitOpenError
+
 from src.circuit_breaker import CircuitBreaker, CircuitState
 
 
 def _breaker(**kwargs) -> CircuitBreaker:
     """Build a breaker with small thresholds for fast tests."""
 
-    defaults = dict(
-        failure_threshold=2, reset_timeout_seconds=0.05, half_open_max_calls=1
-    )
+    defaults = {
+        "failure_threshold": 2,
+        "reset_timeout_seconds": 0.05,
+        "half_open_max_calls": 1,
+    }
     defaults.update(kwargs)
     return CircuitBreaker("test", **defaults)
 

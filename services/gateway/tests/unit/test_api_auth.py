@@ -13,7 +13,7 @@ from vanllm_testing.mocks import MockManagementClient
 
 from src.api.middleware import AuthMiddleware, ErrorTranslationMiddleware, hash_api_key
 from src.api.routes import router
-from src.api.schemas import VanLLMMeta, ChatResponse
+from src.api.schemas import ChatResponse, VanLLMMeta
 from src.orchestrator.assembler import TurnRequest
 
 _PEPPER = "test-pepper"

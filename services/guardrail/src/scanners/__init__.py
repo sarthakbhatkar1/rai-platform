@@ -22,7 +22,7 @@ def get_inference_executor(max_workers: int = 4) -> ThreadPoolExecutor:
         The shared :class:`ThreadPoolExecutor`.
     """
 
-    global _executor
+    global _executor  # noqa: PLW0603 - one inference pool per process, shut down on exit
     if _executor is None:
         _executor = ThreadPoolExecutor(
             max_workers=max_workers, thread_name_prefix="vanllm-inference"
@@ -33,7 +33,7 @@ def get_inference_executor(max_workers: int = 4) -> ThreadPoolExecutor:
 def shutdown_inference_executor() -> None:
     """Shut down the shared executor if it was created."""
 
-    global _executor
+    global _executor  # noqa: PLW0603 - one inference pool per process, shut down on exit
     if _executor is not None:
         _executor.shutdown(wait=False)
         _executor = None

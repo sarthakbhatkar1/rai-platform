@@ -60,7 +60,7 @@ def main() -> int:
         print(f"proto file not found: {PROTO_FILE}", file=sys.stderr)
         return 1
     try:
-        import grpc_tools  # noqa: F401
+        import grpc_tools  # noqa: F401, PLC0415 - only checks that it is installed
     except ImportError:
         print(
             "grpcio-tools is not installed. Install it with: pip install grpcio-tools",

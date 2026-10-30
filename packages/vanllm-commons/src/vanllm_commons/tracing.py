@@ -53,7 +53,7 @@ def setup_tracer(
         The configured tracer provider, or None when tracing is disabled.
     """
 
-    global _INITIALIZED
+    global _INITIALIZED  # noqa: PLW0603 - the tracer provider is set once per process
     if not enabled or _INITIALIZED:
         return None
 

@@ -11,13 +11,14 @@ the hot path.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from dataclasses import dataclass
 
 import redis.asyncio as redis
 from redis.exceptions import RedisError
 
-from vanllm_commons.errors import PolicyNotFoundError, UpstreamUnavailableError
+from vanllm_commons.errors import UpstreamUnavailableError
 from vanllm_commons.logging import get_logger
 from vanllm_commons.schemas.policy import TenantPolicy
 
@@ -136,8 +137,6 @@ class PolicyCache:
 
         if self._pubsub_task is not None:
             self._pubsub_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._pubsub_task
-            except asyncio.CancelledError:
-                pass
             self._pubsub_task = None

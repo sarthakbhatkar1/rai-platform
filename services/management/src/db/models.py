@@ -9,17 +9,16 @@ from __future__ import annotations
 
 import enum
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     DateTime,
     Enum,
     ForeignKey,
-    JSON,
     Integer,
     String,
-    Text,
     UniqueConstraint,
     Uuid,
 )
@@ -34,14 +33,14 @@ _JSON = JSON().with_variant(JSONB(), "postgresql")
 def _utcnow() -> datetime:
     """Return the current UTC time as a timezone aware datetime."""
 
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class Base(DeclarativeBase):
     """Declarative base for all management ORM models."""
 
 
-class TenantStatus(str, enum.Enum):
+class TenantStatus(enum.StrEnum):
     """Lifecycle status of a tenant."""
 
     ACTIVE = "active"
@@ -56,7 +55,13 @@ class Tenant(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[TenantStatus] = mapped_column(
-        Enum(TenantStatus, name="tenant_status"),
+        # Store values ("active"), not names ("ACTIVE"): the migration creates
+        # the Postgres enum type with the values.
+        Enum(
+            TenantStatus,
+            name="tenant_status",
+            values_callable=lambda members: [m.value for m in members],
+        ),
         nullable=False,
         default=TenantStatus.ACTIVE,
     )

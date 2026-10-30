@@ -7,6 +7,8 @@ breaker thresholds are tuned to protect the hot path under dependency failure.
 
 from __future__ import annotations
 
+import functools
+
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -65,9 +67,7 @@ class GatewaySettings(BaseSettings):
     api_key_pepper: str = Field(default="")
 
 
-_settings: GatewaySettings | None = None
-
-
+@functools.cache
 def get_settings() -> GatewaySettings:
     """Return the process wide settings singleton.
 
@@ -75,7 +75,4 @@ def get_settings() -> GatewaySettings:
         The cached :class:`GatewaySettings` instance.
     """
 
-    global _settings
-    if _settings is None:
-        _settings = GatewaySettings()
-    return _settings
+    return GatewaySettings()

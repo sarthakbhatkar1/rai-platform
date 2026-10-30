@@ -16,7 +16,9 @@ extend-exclude = [
 ]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "N", "UP", "B", "C4", "SIM", "PL", "RUF"]
+# BLE: every catch-all "except Exception" must carry a noqa saying why. In a
+# safety gateway, swallowing an error should always be a deliberate choice.
+select = ["E", "F", "I", "N", "UP", "B", "BLE", "C4", "SIM", "PL", "RUF"]
 ignore = [
     "PLR0913",  # many function arguments are common in constructors here
     "PLR2004",  # magic values are acceptable in tests
@@ -24,6 +26,21 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "**/tests/**" = ["PLR2004", "S101"]
+# Scanners import torch, transformers, presidio, and sentence_transformers only
+# when real models load, so stub mode runs without those large dependencies.
+"services/guardrail/src/scanners/**" = ["PLC0415"]
+
+# FastAPI declares dependencies and query parameters as default values by
+# design; these calls are not the shared mutable default that B008 targets.
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query"]
+
+# Import groups, in order: standard library, third party, the shared vanllm
+# packages, then the service's own src package. Keeping vanllm_* apart from
+# third party code makes cross service dependencies easy to spot.
+[tool.ruff.lint.isort]
+known-first-party = ["vanllm_commons", "vanllm_testing"]
+known-local-folder = ["src"]
 
 [tool.mypy]
 python_version = "3.11"

@@ -104,7 +104,7 @@ class ResultCache:
             raw = await asyncio.wait_for(
                 self._client.get(key), timeout=_REDIS_TIMEOUT_SECONDS
             )
-        except (RedisError, asyncio.TimeoutError) as exc:
+        except (TimeoutError, RedisError) as exc:
             _log.warning("cache_get_failed", error=str(exc))
             return None
         if raw is None:
@@ -128,7 +128,7 @@ class ResultCache:
                 self._client.set(key, result.model_dump_json(), ex=self._ttl),
                 timeout=_REDIS_TIMEOUT_SECONDS,
             )
-        except (RedisError, asyncio.TimeoutError) as exc:
+        except (TimeoutError, RedisError) as exc:
             _log.warning("cache_set_failed", error=str(exc))
 
     async def ping(self) -> bool:
@@ -140,5 +140,5 @@ class ResultCache:
                     self._client.ping(), timeout=_REDIS_TIMEOUT_SECONDS
                 )
             )
-        except (RedisError, asyncio.TimeoutError):
+        except (TimeoutError, RedisError):
             return False

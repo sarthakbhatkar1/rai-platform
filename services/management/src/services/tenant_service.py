@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,7 +46,7 @@ class TenantService:
     def _hash_key(self, raw_key: str) -> str:
         """Return the peppered SHA-256 hex hash of an API key."""
 
-        return hashlib.sha256(f"{self._pepper}:{raw_key}".encode("utf-8")).hexdigest()
+        return hashlib.sha256(f"{self._pepper}:{raw_key}".encode()).hexdigest()
 
     async def create_tenant(self, *, tenant_id: str, name: str) -> Tenant:
         """Create a new tenant.
@@ -145,7 +145,7 @@ class TenantService:
         key = await self._session.get(ApiKey, key_id)
         if key is None or key.tenant_id != tenant_id:
             raise VanLLMError("api key not found", code="api_key_not_found")
-        key.revoked_at = datetime.now(timezone.utc)
+        key.revoked_at = datetime.now(UTC)
         await self._session.flush()
         _log.info("api_key_revoked", tenant_id=tenant_id, key_id=str(key_id))
 

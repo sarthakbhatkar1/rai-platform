@@ -22,7 +22,7 @@ _log = get_logger(__name__)
 T = TypeVar("T")
 
 
-class CircuitState(str, enum.Enum):
+class CircuitState(enum.StrEnum):
     """The three states of a circuit breaker."""
 
     CLOSED = "closed"
@@ -132,9 +132,11 @@ class CircuitBreaker:
 
         async with self._lock:
             self._failure_count += 1
-            if self._state is CircuitState.HALF_OPEN:
-                self._trip()
-            elif self._failure_count >= self._failure_threshold:
+            # A failed probe reopens at once; otherwise trip at the threshold.
+            if (
+                self._state is CircuitState.HALF_OPEN
+                or self._failure_count >= self._failure_threshold
+            ):
                 self._trip()
 
     def _trip(self) -> None:

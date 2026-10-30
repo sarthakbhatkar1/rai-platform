@@ -7,7 +7,7 @@ only a content hash, so the audit log can be queried without exposing user data.
 from __future__ import annotations
 
 import enum
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from vanllm_commons.schemas.scan import Verdict
 
 
-class AuditDirection(str, enum.Enum):
+class AuditDirection(enum.StrEnum):
     """Direction of the scanned content for an audit record."""
 
     INPUT = "input"
@@ -50,6 +50,6 @@ class AuditEvent(BaseModel):
         default=None, description="OpenTelemetry trace id for correlation."
     )
     created_at: datetime = Field(
-        default_factory=lambda: datetime.now(timezone.utc),
+        default_factory=lambda: datetime.now(UTC),
         description="UTC timestamp when the event was produced.",
     )

@@ -13,7 +13,7 @@ from typing import Annotated, Any
 from pydantic import BaseModel, ConfigDict, Field
 
 
-class ExecutionMode(str, enum.Enum):
+class ExecutionMode(enum.StrEnum):
     """How the gateway sequences guardrail scanning relative to the LLM call."""
 
     PARALLEL = "parallel"
@@ -21,7 +21,7 @@ class ExecutionMode(str, enum.Enum):
     CONDITIONAL = "conditional"
 
 
-class FailMode(str, enum.Enum):
+class FailMode(enum.StrEnum):
     """Behavior when the guardrail service is unavailable.
 
     FAIL_OPEN treats an unreachable guardrail as PASS so traffic keeps flowing.

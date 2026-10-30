@@ -34,7 +34,7 @@ def init_engine(
         The created async engine.
     """
 
-    global _engine, _session_factory
+    global _engine, _session_factory  # noqa: PLW0603 - engine lifecycle follows the app
     _engine = create_async_engine(
         database_url,
         pool_size=pool_size,
@@ -79,7 +79,7 @@ async def get_session() -> AsyncIterator[AsyncSession]:
 async def dispose_engine() -> None:
     """Dispose the engine and clear the module globals."""
 
-    global _engine, _session_factory
+    global _engine, _session_factory  # noqa: PLW0603 - engine lifecycle follows the app
     if _engine is not None:
         await _engine.dispose()
     _engine = None

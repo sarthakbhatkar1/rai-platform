@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from sqlalchemy import text
 
-from vanllm_commons.errors import VanLLMError, PolicyNotFoundError
+from vanllm_commons.errors import PolicyNotFoundError, VanLLMError
 from vanllm_commons.health import (
     HealthRegistry,
     LivenessCheck,
@@ -25,7 +25,6 @@ from vanllm_commons.health import (
     StartupCheck,
 )
 from vanllm_commons.logging import configure_logging, get_logger
-
 from vanllm_commons.tracing import setup_tracer
 
 from src.api.routes import audit, guardrails, health, models, policies, tenants

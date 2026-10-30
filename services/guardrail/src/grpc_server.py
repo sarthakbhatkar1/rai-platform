@@ -9,6 +9,8 @@ images always run codegen during the build so gRPC is available.
 from __future__ import annotations
 
 import asyncio
+import json
+from collections.abc import Callable
 from uuid import UUID
 
 import grpc
@@ -36,7 +38,8 @@ def _load_stubs() -> tuple[object, object] | None:
     """Import the generated gRPC stubs, returning None when unavailable."""
 
     try:
-        from src.grpc_gen import guardrail_pb2, guardrail_pb2_grpc
+        # Imported lazily: the stubs are generated, so they may not exist yet.
+        from src.grpc_gen import guardrail_pb2, guardrail_pb2_grpc  # noqa: PLC0415
     except ImportError as exc:  # pragma: no cover - depends on codegen
         _log.warning("grpc_stubs_missing", error=str(exc))
         return None
@@ -45,7 +48,7 @@ def _load_stubs() -> tuple[object, object] | None:
 
 async def serve_grpc(
     pipeline: ScanPipeline,
-    registry_ready: "callable[[], bool]",
+    registry_ready: Callable[[], bool],
     emitter: AuditEmitter,
     *,
     host: str,
@@ -141,8 +144,6 @@ def _parse_uuid(value: str) -> UUID | None:
 
 def _decode_params(parameters_json: str) -> dict:
     """Decode a JSON encoded parameter string, tolerating empty input."""
-
-    import json
 
     if not parameters_json:
         return {}

@@ -18,7 +18,7 @@ _AUTH = {"authorization": f"Bearer {os.environ['GUARDRAIL_SERVICE_TOKEN']}"}
 def client() -> TestClient:
     """Return a TestClient that runs the app lifespan with stub scanners."""
 
-    from src.main import app
+    from src.main import app  # noqa: PLC0415 - after the env vars above are set
 
     with TestClient(app) as test_client:
         yield test_client
@@ -72,8 +72,8 @@ def test_startup_probe_ready(client: TestClient) -> None:
 
 
 async def test_startup_refuses_to_run_without_a_service_token() -> None:
-    from src.config import GuardrailSettings
-    from src.main import _build_app
+    from src.config import GuardrailSettings  # noqa: PLC0415 - env vars first
+    from src.main import _build_app  # noqa: PLC0415 - env vars first
 
     app = _build_app(GuardrailSettings(stub_models=True, service_token=""))
     with pytest.raises(RuntimeError, match="GUARDRAIL_SERVICE_TOKEN"):

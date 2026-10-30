@@ -9,7 +9,7 @@ readiness until loading completes.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 import redis.asyncio as redis
 import uvicorn
@@ -27,6 +27,7 @@ from src.config import GuardrailSettings, get_settings
 from src.engine.pipeline import ScanPipeline
 from src.grpc_server import serve_grpc, stop_grpc
 from src.registry.loader import build_registry
+from src.registry.registry import ScannerRegistry
 from src.scanners import shutdown_inference_executor
 
 
@@ -114,7 +115,7 @@ async def _always_true() -> bool:
     return True
 
 
-def _make_loaded_check(registry) -> "callable[[], object]":
+def _make_loaded_check(registry: ScannerRegistry) -> Callable[[], Awaitable[bool]]:
     """Return an async check reporting whether all models are loaded."""
 
     async def _check() -> bool:
