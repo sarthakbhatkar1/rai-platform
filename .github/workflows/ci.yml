@@ -49,8 +49,10 @@ jobs:
       - name: Set up Python
         run: uv python install 3.11
       - name: Lint with ruff
+        # Pinned so a new ruff release cannot turn CI red without a code change.
+        # Bump deliberately, together with any fixes it requires.
         run: |
-          uv tool run ruff check .
+          uv tool run ruff@0.17.3 check .
       - name: Type check with mypy
         run: |
           uv tool run --with mypy mypy packages services || true

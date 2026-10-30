@@ -9,17 +9,16 @@ from __future__ import annotations
 
 import enum
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     DateTime,
     Enum,
     ForeignKey,
-    JSON,
     Integer,
     String,
-    Text,
     UniqueConstraint,
     Uuid,
 )
@@ -34,14 +33,14 @@ _JSON = JSON().with_variant(JSONB(), "postgresql")
 def _utcnow() -> datetime:
     """Return the current UTC time as a timezone aware datetime."""
 
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class Base(DeclarativeBase):
     """Declarative base for all management ORM models."""
 
 
-class TenantStatus(str, enum.Enum):
+class TenantStatus(enum.StrEnum):
     """Lifecycle status of a tenant."""
 
     ACTIVE = "active"

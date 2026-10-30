@@ -60,7 +60,8 @@ class GuardrailClient:
         if self._stub is not None:
             return
         try:
-            from src.grpc_gen import guardrail_pb2, guardrail_pb2_grpc
+            # Imported lazily: the stubs are generated, so they may not exist yet.
+            from src.grpc_gen import guardrail_pb2, guardrail_pb2_grpc  # noqa: PLC0415
         except ImportError as exc:  # pragma: no cover - depends on codegen
             raise GuardrailError(
                 "guardrail gRPC stubs missing; run scripts/gen_proto",

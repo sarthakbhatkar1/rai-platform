@@ -114,7 +114,7 @@ class RateLimiter:
                 self._script(keys=[key], args=[limit, _WINDOW_SECONDS, amount]),
                 timeout=_REDIS_TIMEOUT_SECONDS,
             )
-        except (RedisError, asyncio.TimeoutError) as exc:
+        except (TimeoutError, RedisError) as exc:
             # Fail open: a broken limiter must not take down the gateway.
             _log.warning("rate_limiter_unavailable", key=key, error=str(exc))
             return False

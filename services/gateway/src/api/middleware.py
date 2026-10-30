@@ -16,12 +16,12 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
 from vanllm_commons.errors import (
-    VanLLMError,
     CircuitOpenError,
     ForbiddenError,
     PolicyNotFoundError,
     RateLimitError,
     UpstreamUnavailableError,
+    VanLLMError,
 )
 from vanllm_commons.logging import get_logger
 
@@ -44,7 +44,7 @@ def hash_api_key(raw_key: str, *, pepper: str) -> str:
         The hex digest used for verification against the management service.
     """
 
-    return hashlib.sha256(f"{pepper}:{raw_key}".encode("utf-8")).hexdigest()
+    return hashlib.sha256(f"{pepper}:{raw_key}".encode()).hexdigest()
 
 
 class AuthMiddleware(BaseHTTPMiddleware):

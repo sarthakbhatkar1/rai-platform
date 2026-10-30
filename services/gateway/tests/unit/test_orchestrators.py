@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 
-from vanllm_commons.errors import GuardrailError
+from vanllm_commons.errors import GuardrailError, UpstreamUnavailableError
 from vanllm_commons.schemas.policy import (
     ExecutionMode,
     ExecutionStage,
@@ -97,8 +97,6 @@ async def test_block_on_input_cancels_llm() -> None:
 
 async def test_fail_closed_blocks_when_guardrail_down() -> None:
     """With fail closed, an unavailable guardrail blocks the request."""
-
-    from vanllm_commons.errors import UpstreamUnavailableError
 
     class _DownClient:
         async def scan_batch(self, **kwargs):

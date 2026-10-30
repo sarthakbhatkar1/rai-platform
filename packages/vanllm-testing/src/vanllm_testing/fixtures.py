@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
 
+import fakeredis.aioredis
 import pytest
 
 from vanllm_commons.schemas.policy import TenantPolicy
@@ -28,8 +29,6 @@ def mock_redis() -> Iterator[object]:
     Yields:
         An async fakeredis client compatible with redis.asyncio.Redis.
     """
-
-    import fakeredis.aioredis
 
     client = fakeredis.aioredis.FakeRedis(decode_responses=True)
     yield client

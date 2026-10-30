@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
+from vanllm_commons.errors import UpstreamUnavailableError
 from vanllm_commons.schemas.policy import TenantPolicy
 from vanllm_commons.schemas.scan import (
     BatchScanResponse,
@@ -16,6 +17,7 @@ from vanllm_commons.schemas.scan import (
     Verdict,
     most_severe,
 )
+from vanllm_testing.factories import TenantPolicyFactory
 
 
 class MockGuardrailClient:
@@ -96,7 +98,9 @@ class MockGuardrailClient:
 class MockLiteLLMClient:
     """Mock litellm client returning a canned completion."""
 
-    def __init__(self, content: str = "mock completion", *, raise_unavailable: bool = False) -> None:
+    def __init__(
+        self, content: str = "mock completion", *, raise_unavailable: bool = False
+    ) -> None:
         """Initialize with the canned content and optional failure mode."""
 
         self._content = content
@@ -109,8 +113,6 @@ class MockLiteLLMClient:
         """Return a canned OpenAI shaped chat completion."""
 
         if self._raise_unavailable:
-            from vanllm_commons.errors import UpstreamUnavailableError
-
             raise UpstreamUnavailableError("mock litellm down", target="litellm")
         self.calls.append({"model": model, "messages": messages, "turn_id": turn_id})
         return {
@@ -146,8 +148,6 @@ class MockManagementClient:
             policy: Policy returned for any tenant.
             valid_keys: Key hash to the tenant id it belongs to.
         """
-
-        from vanllm_testing.factories import TenantPolicyFactory
 
         self._policy = policy or TenantPolicyFactory.build()
         self._valid_keys = valid_keys or {}

@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import enum
 from typing import Annotated
-
-from pydantic import BaseModel, ConfigDict, Field
 from uuid import UUID
 
+from pydantic import BaseModel, ConfigDict, Field
 
-class Verdict(str, enum.Enum):
+
+class Verdict(enum.StrEnum):
     """Outcome of a single scanner or an aggregated batch.
 
     Ordering of severity is defined by :data:`VERDICT_SEVERITY`. BLOCK is the most
@@ -27,7 +27,7 @@ class Verdict(str, enum.Enum):
     BLOCK = "BLOCK"
 
 
-class ScanDirection(str, enum.Enum):
+class ScanDirection(enum.StrEnum):
     """Direction of the content being scanned relative to the model."""
 
     INPUT = "input"

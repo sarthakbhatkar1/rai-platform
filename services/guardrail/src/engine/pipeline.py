@@ -138,7 +138,7 @@ class ScanPipeline:
                 scanner.scan(content, direction=direction, parameters=parameters),
                 timeout=self._timeout,
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             _log.warning(
                 "scan_timeout", guardrail_id=guardrail_id, timeout_s=self._timeout
             )
@@ -146,7 +146,7 @@ class ScanPipeline:
         except GuardrailError as exc:
             _log.error("scan_failed", guardrail_id=guardrail_id, error=str(exc))
             return self._failure_result(guardrail_id, "SCANNER_ERROR")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - becomes a BLOCK result below
             # One broken scanner must not fail the batch. Model libraries raise
             # their own exception types. Without this handler, one
             # such error would fail the whole gRPC call and the gateway would

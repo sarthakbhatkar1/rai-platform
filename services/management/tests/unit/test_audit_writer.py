@@ -17,7 +17,7 @@ class _FakeSession:
     def __init__(self, sink: list) -> None:
         self._sink = sink
 
-    async def __aenter__(self) -> "_FakeSession":
+    async def __aenter__(self) -> _FakeSession:
         return self
 
     async def __aexit__(self, *exc) -> None:

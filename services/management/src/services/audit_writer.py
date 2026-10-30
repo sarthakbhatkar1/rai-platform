@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 
-from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from vanllm_commons.logging import get_logger
 from vanllm_commons.schemas.audit import AuditEvent
@@ -100,7 +100,7 @@ class AuditWriter:
             first = await asyncio.wait_for(
                 self._queue.get(), timeout=self._flush_interval
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return batch
         batch.append(first)
         self._queue.task_done()

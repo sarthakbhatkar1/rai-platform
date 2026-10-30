@@ -13,7 +13,7 @@ import enum
 from collections.abc import Awaitable, Callable
 
 
-class HealthStatus(str, enum.Enum):
+class HealthStatus(enum.StrEnum):
     """Aggregate status returned by a health endpoint."""
 
     HEALTHY = "healthy"

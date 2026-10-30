@@ -7,6 +7,11 @@ exists only in the Postgres migration.
 
 from __future__ import annotations
 
+from vanllm_testing.factories import TenantPolicyFactory
+
+from src.db.models import Tenant, TenantStatus
+from src.services.policy_service import PolicyService
+
 
 class _NullPublisher:
     """Publisher stub that does nothing for tests."""
@@ -17,11 +22,6 @@ class _NullPublisher:
 
 async def test_versions_are_monotonic_and_rollback_works(session) -> None:
     """Creating versions increments monotonically and rollback re-points active."""
-
-    from vanllm_testing.factories import TenantPolicyFactory
-
-    from src.db.models import Tenant, TenantStatus
-    from src.services.policy_service import PolicyService
 
     session.add(Tenant(id="t1", name="T1", status=TenantStatus.ACTIVE))
     await session.flush()

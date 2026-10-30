@@ -21,10 +21,10 @@ from vanllm_commons.schemas.scan import (
 # Re-exported so route handlers can return the shared response types directly.
 __all__ = [
     "BatchScanHTTPRequest",
-    "SingleScanHTTPRequest",
     "BatchScanResponse",
-    "ScanResult",
     "HealthResponse",
+    "ScanResult",
+    "SingleScanHTTPRequest",
 ]
 
 

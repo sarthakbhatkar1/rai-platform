@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from vanllm_commons.errors import RateLimitError
+
 from src.rate_limiter import RateLimiter
 
 

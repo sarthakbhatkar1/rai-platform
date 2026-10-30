@@ -7,6 +7,8 @@ value.
 
 from __future__ import annotations
 
+import functools
+
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -63,9 +65,7 @@ class ManagementSettings(BaseSettings):
     db_statement_timeout_seconds: float = Field(default=5.0)
 
 
-_settings: ManagementSettings | None = None
-
-
+@functools.cache
 def get_settings() -> ManagementSettings:
     """Return the process wide settings singleton.
 
@@ -73,7 +73,4 @@ def get_settings() -> ManagementSettings:
         The cached :class:`ManagementSettings` instance.
     """
 
-    global _settings
-    if _settings is None:
-        _settings = ManagementSettings()
-    return _settings
+    return ManagementSettings()
