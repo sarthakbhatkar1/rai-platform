@@ -68,6 +68,21 @@ jobs:
       redis:
         image: redis:7-alpine
         ports: ["6379:6379"]
+      # Management tests run against real Postgres, with the schema built by the
+      # Alembic migrations. SQLite alone missed a bug where every tenant insert
+      # failed on Postgres. These credentials only exist inside this job.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: vanllm_test
+          POSTGRES_PASSWORD: vanllm_test
+          POSTGRES_DB: vanllm_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U vanllm_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - name: Install uv
@@ -79,6 +94,7 @@ jobs:
         working-directory: services/${{ matrix.service }}
         env:
           GUARDRAIL_STUB_MODELS: "true"
+          MANAGEMENT_TEST_DATABASE_URL: postgresql+asyncpg://vanllm_test:vanllm_test@localhost:5432/vanllm_test
         run: |
           uv venv
           uv pip install -e ".[dev]"

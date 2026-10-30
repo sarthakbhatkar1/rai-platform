@@ -19,10 +19,30 @@ from src.db.models import Base
 
 config = context.config
 
-# Inject the runtime database URL so migrations target the configured database.
-config.set_main_option("sqlalchemy.url", get_settings().database_url)
+# Target the configured database. Callers such as the test suite may pass a URL
+# in config.attributes; otherwise the service settings apply. "%" is escaped
+# because the config is parsed with interpolation, and URL encoded passwords
+# (for example "%40" for "@") would otherwise fail to load.
+_database_url = config.attributes.get("database_url") or get_settings().database_url
+config.set_main_option("sqlalchemy.url", _database_url.replace("%", "%%"))
 
 target_metadata = Base.metadata
+
+# The audit_events parent is modelled in the ORM, but its partitions (for
+# example audit_events_default) exist only in the database by design.
+_AUDIT_PARTITION_PREFIX = "audit_events_"
+
+
+def _include_object(
+    obj: object, name: str | None, type_: str, reflected: bool, compare_to: object
+) -> bool:
+    """Leave audit partitions, and indexes on them, out of autogenerate diffs.
+
+    Without this, ``alembic check`` would report every partition as drift.
+    """
+
+    table_name = name if type_ == "table" else getattr(getattr(obj, "table", None), "name", "")
+    return not (reflected and str(table_name).startswith(_AUDIT_PARTITION_PREFIX))
 
 
 def run_migrations_offline() -> None:
@@ -42,7 +62,11 @@ def run_migrations_offline() -> None:
 def _do_run_migrations(connection: Connection) -> None:
     """Configure the context with a live connection and run migrations."""
 
-    context.configure(connection=connection, target_metadata=target_metadata)
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        include_object=_include_object,
+    )
     with context.begin_transaction():
         context.run_migrations()
 

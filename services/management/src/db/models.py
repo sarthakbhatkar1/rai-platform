@@ -17,10 +17,12 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     String,
     UniqueConstraint,
     Uuid,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -29,6 +31,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 # by the Alembic migrations; portable types let the same models run on SQLite
 # for tests and the single container deployment.
 _JSON = JSON().with_variant(JSONB(), "postgresql")
+
 
 def _utcnow() -> datetime:
     """Return the current UTC time as a timezone aware datetime."""
@@ -95,12 +98,20 @@ class PolicyVersion(Base):
 
     A write inserts a new row with an incremented version. The active version is
     indicated by is_active; exactly one active row per tenant is enforced by a
-    partial unique index created in the migration.
+    partial unique index. It is declared here as well as in the migration so the
+    ORM and the database agree and SQLite tests enforce it too.
     """
 
     __tablename__ = "policy_versions"
     __table_args__ = (
         UniqueConstraint("tenant_id", "version", name="uq_policy_tenant_version"),
+        Index(
+            "uq_policy_active_per_tenant",
+            "tenant_id",
+            unique=True,
+            postgresql_where=text("is_active"),
+            sqlite_where=text("is_active"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
