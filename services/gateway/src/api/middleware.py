@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import hashlib
 
-from fastapi import Request
+from fastapi import Request, Response
 from fastapi.responses import JSONResponse
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.types import ASGIApp
 
 from vanllm_commons.errors import (
@@ -69,7 +69,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
         self._header_name = header_name
         self._pepper = pepper
 
-    async def dispatch(self, request: Request, call_next):
+    async def dispatch(
+        self, request: Request, call_next: RequestResponseEndpoint
+    ) -> Response:
         """Authenticate then delegate, returning 401 on failure."""
 
         if request.url.path in _PUBLIC_PATHS:
@@ -107,7 +109,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
 class ErrorTranslationMiddleware(BaseHTTPMiddleware):
     """Translates domain errors into HTTP responses with proper status codes."""
 
-    async def dispatch(self, request: Request, call_next):  # noqa: PLR0911
+    async def dispatch(  # noqa: PLR0911
+        self, request: Request, call_next: RequestResponseEndpoint
+    ) -> Response:
         """Run the request, mapping known VanLLM errors to HTTP responses.
 
         One explicit branch per error type keeps each status code and header

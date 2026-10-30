@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
+from typing import Any
 from uuid import UUID
 
 import grpc
@@ -34,8 +35,11 @@ _VERDICT_TO_PROTO = {
 _DIRECTION_FROM_PROTO = {0: "input", 1: "input", 2: "output"}
 
 
-def _load_stubs() -> tuple[object, object] | None:
-    """Import the generated gRPC stubs, returning None when unavailable."""
+def _load_stubs() -> tuple[Any, Any] | None:
+    """Import the generated gRPC stubs, returning None when unavailable.
+
+    Typed as Any because the modules are generated at build time.
+    """
 
     try:
         # Imported lazily: the stubs are generated, so they may not exist yet.
@@ -74,10 +78,16 @@ async def serve_grpc(
         return None
     pb2, pb2_grpc = stubs
 
-    class _Servicer(pb2_grpc.GuardrailServiceServicer):
-        """Concrete servicer bridging gRPC requests to the scan pipeline."""
+    class _Servicer:
+        """Concrete servicer bridging gRPC requests to the scan pipeline.
 
-        async def ScanBatch(self, request, context):  # noqa: N802 - gRPC naming
+        It implements every RPC in the service, so it does not need the
+        generated base class, whose only role is UNIMPLEMENTED fallbacks.
+        """
+
+        async def ScanBatch(  # noqa: N802 - gRPC naming
+            self, request: Any, context: grpc.aio.ServicerContext
+        ) -> Any:
             """Run a batch scan and translate to the proto response."""
 
             params = {
@@ -117,7 +127,9 @@ async def serve_grpc(
                 ],
             )
 
-        async def Check(self, request, context):  # noqa: N802 - gRPC naming
+        async def Check(  # noqa: N802 - gRPC naming
+            self, request: Any, context: grpc.aio.ServicerContext
+        ) -> Any:
             """Report gRPC readiness based on model load state."""
 
             return pb2.HealthCheckResponse(serving=registry_ready())

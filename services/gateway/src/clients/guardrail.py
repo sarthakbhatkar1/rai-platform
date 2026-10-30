@@ -8,6 +8,7 @@ Every call is bounded by a deadline.
 from __future__ import annotations
 
 import json
+from typing import Any
 from uuid import UUID
 
 import grpc
@@ -51,8 +52,9 @@ class GuardrailClient:
         self._timeout = timeout_seconds
         self._metadata = (("authorization", authorization_value(service_token)),)
         self._channel: grpc.aio.Channel | None = None
-        self._stub: object | None = None
-        self._pb2: object | None = None
+        # Generated at build time and imported lazily, so typed as Any.
+        self._stub: Any = None
+        self._pb2: Any = None
 
     def _ensure_stub(self) -> None:
         """Lazily import the generated stubs and open the channel."""
@@ -149,7 +151,7 @@ class GuardrailClient:
         return self._to_schema(response)
 
     @staticmethod
-    def _to_schema(response: object) -> BatchScanResponse:
+    def _to_schema(response: Any) -> BatchScanResponse:
         """Translate a proto BatchScanResponse to the shared schema."""
 
         results = [
@@ -161,15 +163,15 @@ class GuardrailClient:
                 redacted_content=r.redacted_content if r.has_redacted_content else None,
                 latency_ms=r.latency_ms,
             )
-            for r in response.results  # type: ignore[attr-defined]
+            for r in response.results
         ]
         return BatchScanResponse(
-            turn_id=UUID(response.turn_id),  # type: ignore[attr-defined]
+            turn_id=UUID(response.turn_id),
             results=results,
             overall_verdict=_PROTO_TO_VERDICT.get(
-                response.overall_verdict, Verdict.BLOCK  # type: ignore[attr-defined]
+                response.overall_verdict, Verdict.BLOCK
             ),
-            total_latency_ms=response.total_latency_ms,  # type: ignore[attr-defined]
+            total_latency_ms=response.total_latency_ms,
         )
 
     async def close(self) -> None:

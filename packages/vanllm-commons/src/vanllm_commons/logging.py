@@ -8,16 +8,16 @@ from __future__ import annotations
 
 import logging
 import sys
-from typing import Any
 
 import structlog
+from structlog.typing import EventDict, WrappedLogger
 
 from vanllm_commons.tracing import current_trace_id_hex
 
 
 def _add_trace_id(
-    _logger: Any, _method_name: str, event_dict: dict[str, Any]
-) -> dict[str, Any]:
+    _logger: WrappedLogger, _method_name: str, event_dict: EventDict
+) -> EventDict:
     """Structlog processor that injects the active trace id into every event.
 
     Args:

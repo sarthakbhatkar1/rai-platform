@@ -8,10 +8,12 @@ traffic to a half initialized pod.
 from __future__ import annotations
 
 import time
+from typing import Protocol
 
 from vanllm_commons.logging import get_logger
 
 from src.config import GuardrailSettings
+from src.registry.base import BaseScanner
 from src.registry.registry import ScannerRegistry
 from src.scanners.content_safety import ContentSafetyScanner
 from src.scanners.jailbreak import JailbreakScanner
@@ -20,8 +22,17 @@ from src.scanners.topic_guard import TopicGuardScanner
 
 _log = get_logger(__name__)
 
+class ScannerFactory(Protocol):
+    """The constructor every concrete scanner class provides."""
+
+    def __call__(self, *, guardrail_id: str, settings: GuardrailSettings) -> BaseScanner:
+        """Build a scanner for a registry id."""
+
+        ...
+
+
 # Stable registry id to scanner class mapping. Ids follow {type}-{model/version}.
-SCANNER_FACTORIES = {
+SCANNER_FACTORIES: dict[str, ScannerFactory] = {
     "pii-v1": PiiScanner,
     "jailbreak-promptguard-v2": JailbreakScanner,
     "content-safety-llamaguard-4": ContentSafetyScanner,

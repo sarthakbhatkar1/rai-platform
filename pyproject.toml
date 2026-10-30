@@ -57,6 +57,32 @@ exclude = [
     "tests",
 ]
 
+# Generated protobuf and gRPC code. "exclude" above only stops mypy collecting
+# these files; it still checks them when they are imported, so silence errors
+# in them explicitly.
+[[tool.mypy.overrides]]
+module = ["src.grpc_gen.*"]
+ignore_errors = true
+
+# The optional ML libraries behind the real scanners. They are installed in CI
+# but not in stub only environments; treating them as untyped everywhere keeps
+# type checking identical in both.
+[[tool.mypy.overrides]]
+module = [
+    "torch",
+    "torch.*",
+    "transformers",
+    "transformers.*",
+    "presidio_analyzer",
+    "presidio_analyzer.*",
+    "presidio_anonymizer",
+    "presidio_anonymizer.*",
+    "sentence_transformers",
+    "sentence_transformers.*",
+]
+follow_imports = "skip"
+follow_imports_for_stubs = true
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 addopts = "-q"

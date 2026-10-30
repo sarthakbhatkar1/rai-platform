@@ -1,8 +1,12 @@
 name: ci
 
+# master is the default branch. Run on pull requests into it and on direct
+# pushes to it. (This used to target main, so CI never ran.)
 on:
   pull_request:
-    branches: [main]
+    branches: [master]
+  push:
+    branches: [master]
 
 permissions:
   contents: read
@@ -30,13 +34,19 @@ jobs:
               - 'services/gateway/**'
               - 'packages/**'
               - 'proto/**'
+              - 'pyproject.toml'
+              - '.github/workflows/ci.yml'
             guardrail:
               - 'services/guardrail/**'
               - 'packages/**'
               - 'proto/**'
+              - 'pyproject.toml'
+              - '.github/workflows/ci.yml'
             management:
               - 'services/management/**'
               - 'packages/**'
+              - 'pyproject.toml'
+              - '.github/workflows/ci.yml'
             litellm:
               - 'services/litellm/**'
 
@@ -53,9 +63,6 @@ jobs:
         # Bump deliberately, together with any fixes it requires.
         run: |
           uv tool run ruff@0.17.3 check .
-      - name: Type check with mypy
-        run: |
-          uv tool run --with mypy mypy packages services || true
 
   test:
     needs: changes
@@ -102,6 +109,11 @@ jobs:
           # The gRPC stubs are generated, not committed; some tests import them.
           uv pip install grpcio-tools
           uv run python ../../scripts/gen_proto.py
+          # Per service, because every service has a package named src. The
+          # shared packages are checked alongside each service.
+          uv run mypy src ../../packages/vanllm-commons/src/vanllm_commons \
+            ../../packages/vanllm-testing/src/vanllm_testing \
+            --config-file ../../pyproject.toml
           uv run pytest -q
 
   build:
@@ -117,3 +129,15 @@ jobs:
         if: needs.changes.outputs[matrix.service] == 'true'
         run: |
           docker build -f services/${{ matrix.service }}/Dockerfile -t vanllm-${{ matrix.service }}:ci .
+
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+      - name: Lint and render the charts
+        run: |
+          helm lint infra/helm/vanllm
+          helm lint infra/helm/observability
+          helm template vanllm infra/helm/vanllm > /dev/null
