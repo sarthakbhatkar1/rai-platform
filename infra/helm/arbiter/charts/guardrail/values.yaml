@@ -1,0 +1,43 @@
+# Defaults for the guardrail subchart.
+
+replicaCount: 2
+
+global:
+  image:
+    registry: ghcr.io/arbiter
+    tag: latest
+    pullPolicy: IfNotPresent
+  otlpEndpoint: "http://jaeger-collector.observability:4317"
+  redisUrl: "redis://redis-master:6379/0"
+  secretName: arbiter-secrets
+
+image:
+  repository: guardrail
+
+service:
+  type: ClusterIP
+  httpPort: 8001
+  grpcPort: 50051
+
+stubModels: true
+
+gpu:
+  enabled: false
+  tolerationKey: nvidia.com/gpu
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 1Gi
+  limits:
+    cpu: "2"
+    memory: 4Gi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 8
+  targetCPUUtilizationPercentage: 75
+
+pdb:
+  minAvailable: 1

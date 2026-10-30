@@ -1,0 +1,6 @@
+apiVersion: v2
+name: management
+description: Arbiter management control plane service.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

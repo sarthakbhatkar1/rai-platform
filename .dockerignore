@@ -1,0 +1,16 @@
+# Keep build contexts small and deterministic.
+**/.venv
+**/venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/grpc_gen/*_pb2*.py
+.git
+.github
+docs
+infra/terraform
+**/tests/load
+.env
+*.md

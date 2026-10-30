@@ -1,0 +1,130 @@
+"""Tenant policy contracts that drive gateway orchestration and scanner selection.
+
+A tenant policy is an immutable, versioned document owned by the management
+service. The gateway caches it and uses it to decide execution mode, which
+guardrails to run, and how to behave when a dependency fails.
+"""
+
+from __future__ import annotations
+
+import enum
+from typing import Annotated, Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ExecutionMode(str, enum.Enum):
+    """How the gateway sequences guardrail scanning relative to the LLM call."""
+
+    PARALLEL = "parallel"
+    SEQUENTIAL = "sequential"
+    CONDITIONAL = "conditional"
+
+
+class FailMode(str, enum.Enum):
+    """Behavior when the guardrail service is unavailable.
+
+    FAIL_OPEN treats an unreachable guardrail as PASS so traffic keeps flowing.
+    FAIL_CLOSED treats it as BLOCK so unsafe content cannot slip through.
+    """
+
+    FAIL_OPEN = "fail_open"
+    FAIL_CLOSED = "fail_closed"
+
+
+class GuardrailConfig(BaseModel):
+    """Per guardrail configuration within a tenant policy."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    guardrail_id: str = Field(..., min_length=1, description="Registry id, e.g. pii-v1.")
+    enabled: bool = Field(default=True, description="Whether this guardrail runs.")
+    direction: list[str] = Field(
+        default_factory=lambda: ["input"],
+        description="Directions this guardrail applies to: input, output, or both.",
+    )
+    parameters: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Scanner specific parameters, e.g. PII entities to detect.",
+    )
+
+
+class ExecutionStage(BaseModel):
+    """A single stage in a conditional DAG execution plan.
+
+    Stages run in order. Within a stage, the listed guardrails run in parallel.
+    A stage may also fire the LLM call concurrently when run_llm is true. If any
+    guardrail in a blocking stage returns BLOCK, execution short circuits.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(..., min_length=1, description="Human readable stage name.")
+    guardrail_ids: list[str] = Field(
+        default_factory=list, description="Guardrails to run in parallel in this stage."
+    )
+    run_llm: bool = Field(
+        default=False, description="Whether to fire the LLM call during this stage."
+    )
+    blocking: bool = Field(
+        default=True,
+        description="If true, a BLOCK verdict in this stage halts the pipeline.",
+    )
+
+
+class RateLimitConfig(BaseModel):
+    """Per tenant rate limit thresholds enforced by the gateway."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    requests_per_minute: Annotated[int, Field(ge=0)] = Field(
+        default=600, description="Maximum requests per minute, 0 disables the limit."
+    )
+    tokens_per_minute: Annotated[int, Field(ge=0)] = Field(
+        default=200_000, description="Maximum tokens per minute, 0 disables the limit."
+    )
+
+
+class TenantPolicy(BaseModel):
+    """The full execution policy for a tenant at a specific version."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tenant_id: str = Field(..., min_length=1, description="Owning tenant identifier.")
+    version: Annotated[int, Field(ge=1)] = Field(
+        ..., description="Monotonic policy version, never reused."
+    )
+    execution_mode: ExecutionMode = Field(
+        default=ExecutionMode.PARALLEL, description="Orchestration mode for the gateway."
+    )
+    input_guardrails: list[GuardrailConfig] = Field(
+        default_factory=list, description="Guardrails applied to user input."
+    )
+    output_guardrails: list[GuardrailConfig] = Field(
+        default_factory=list, description="Guardrails applied to model output."
+    )
+    stages: list[ExecutionStage] = Field(
+        default_factory=list,
+        description="Ordered DAG stages, only used when execution_mode is conditional.",
+    )
+    fail_mode: FailMode = Field(
+        default=FailMode.FAIL_CLOSED,
+        description="Behavior when the guardrail service is unreachable.",
+    )
+    rate_limit: RateLimitConfig = Field(
+        default_factory=RateLimitConfig, description="Per tenant rate limits."
+    )
+    default_model: str = Field(
+        default="gpt-4o-mini",
+        description="Model used when the request does not override it.",
+    )
+
+    def enabled_input_ids(self) -> list[str]:
+        """Return the guardrail ids enabled for input scanning."""
+
+        return [g.guardrail_id for g in self.input_guardrails if g.enabled]
+
+    def enabled_output_ids(self) -> list[str]:
+        """Return the guardrail ids enabled for output scanning."""
+
+        return [g.guardrail_id for g in self.output_guardrails if g.enabled]

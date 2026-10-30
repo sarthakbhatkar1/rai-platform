@@ -1,0 +1,13 @@
+# Grafana dashboard provider. Loads JSON dashboards mounted from the
+# observability chart dashboards directory.
+apiVersion: 1
+
+providers:
+  - name: arbiter
+    orgId: 1
+    folder: Arbiter
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /var/lib/grafana/dashboards

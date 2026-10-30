@@ -1,0 +1,42 @@
+{
+  "uid": "arbiter-litellm",
+  "title": "Arbiter LiteLLM",
+  "tags": ["arbiter", "litellm"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Token throughput",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": "Prometheus",
+      "targets": [
+        { "expr": "sum(rate(litellm_total_tokens{job=\"litellm\"}[5m]))", "legendFormat": "tokens/s" }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Provider error rate",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": "Prometheus",
+      "targets": [
+        { "expr": "sum(rate(litellm_requests_total{job=\"litellm\",status=\"error\"}[5m])) by (provider)", "legendFormat": "{{provider}}" }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Latency per provider P99",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 8 },
+      "datasource": "Prometheus",
+      "targets": [
+        { "expr": "histogram_quantile(0.99, sum(rate(litellm_request_latency_seconds_bucket{job=\"litellm\"}[5m])) by (le, provider))", "legendFormat": "{{provider}}" }
+      ]
+    }
+  ]
+}

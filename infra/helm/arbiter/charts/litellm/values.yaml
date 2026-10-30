@@ -1,0 +1,37 @@
+# Defaults for the litellm subchart.
+
+replicaCount: 2
+
+global:
+  image:
+    registry: ghcr.io/arbiter
+    tag: latest
+    pullPolicy: IfNotPresent
+  otlpEndpoint: "http://jaeger-collector.observability:4317"
+  secretName: arbiter-secrets
+
+image:
+  registry: ghcr.io/berriai
+  repository: litellm-database
+  tag: main-stable
+
+service:
+  type: ClusterIP
+  port: 8002
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+
+pdb:
+  minAvailable: 1

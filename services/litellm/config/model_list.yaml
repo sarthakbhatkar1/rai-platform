@@ -1,0 +1,51 @@
+# Model deployments for the LiteLLM proxy.
+#
+# Supported providers: Azure OpenAI, OpenAI, Anthropic, Databricks, Cohere.
+# Every credential is sourced from an environment variable. Multiple deployments
+# may share a model_name to enable load balancing across them.
+
+model_list:
+  # OpenAI direct.
+  - model_name: gpt-4o
+    litellm_params:
+      model: openai/gpt-4o
+      api_key: os.environ/OPENAI_API_KEY
+
+  - model_name: gpt-4o-mini
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: os.environ/OPENAI_API_KEY
+
+  # Azure OpenAI, used as a fallback for the OpenAI direct deployments.
+  - model_name: gpt-4o-azure
+    litellm_params:
+      model: azure/gpt-4o
+      api_base: os.environ/AZURE_API_BASE
+      api_key: os.environ/AZURE_API_KEY
+      api_version: os.environ/AZURE_API_VERSION
+
+  - model_name: gpt-4o-mini-azure
+    litellm_params:
+      model: azure/gpt-4o-mini
+      api_base: os.environ/AZURE_API_BASE
+      api_key: os.environ/AZURE_API_KEY
+      api_version: os.environ/AZURE_API_VERSION
+
+  # Anthropic.
+  - model_name: claude-3-5-sonnet
+    litellm_params:
+      model: anthropic/claude-3-5-sonnet-latest
+      api_key: os.environ/ANTHROPIC_API_KEY
+
+  # Databricks.
+  - model_name: databricks-dbrx
+    litellm_params:
+      model: databricks/databricks-dbrx-instruct
+      api_key: os.environ/DATABRICKS_API_KEY
+      api_base: os.environ/DATABRICKS_API_BASE
+
+  # Cohere.
+  - model_name: cohere-command-r
+    litellm_params:
+      model: cohere/command-r
+      api_key: os.environ/COHERE_API_KEY

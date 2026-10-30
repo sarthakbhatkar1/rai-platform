@@ -1,0 +1,36 @@
+# Defaults for the management subchart.
+
+replicaCount: 2
+
+global:
+  image:
+    registry: ghcr.io/arbiter
+    tag: latest
+    pullPolicy: IfNotPresent
+  otlpEndpoint: "http://jaeger-collector.observability:4317"
+  redisUrl: "redis://redis-master:6379/0"
+  secretName: arbiter-secrets
+
+image:
+  repository: management
+
+service:
+  type: ClusterIP
+  port: 8003
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 70
+
+pdb:
+  minAvailable: 1

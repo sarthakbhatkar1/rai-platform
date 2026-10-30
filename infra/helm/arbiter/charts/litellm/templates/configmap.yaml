@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "litellm.fullname" . }}-config
+  labels:
+    {{- include "litellm.labels" . | nindent 4 }}
+data:
+  # Non secret tuning. Provider credentials are injected from the Secret, never
+  # placed in this ConfigMap.
+  LITELLM_MAX_REQUESTS_BEFORE_RESTART: "10000"
+  LITELLM_NUM_RETRIES: "2"

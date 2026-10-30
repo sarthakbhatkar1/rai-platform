@@ -1,0 +1,171 @@
+openapi: 3.1.0
+info:
+  title: Arbiter Guardrail API
+  version: 0.1.0
+  description: >
+    Internal scanner executor. The hot path is gRPC (see proto/guardrail.proto);
+    this REST surface mirrors it for testing and as a fallback.
+servers:
+  - url: http://localhost:8001
+    description: Local
+paths:
+  /scan/batch:
+    post:
+      summary: Run a batch of guardrails in parallel
+      operationId: scanBatch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchScanRequest"
+      responses:
+        "200":
+          description: Aggregated batch result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchScanResponse"
+  /scan/single:
+    post:
+      summary: Run a single guardrail
+      operationId: scanSingle
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SingleScanRequest"
+      responses:
+        "200":
+          description: Single scanner result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScanResult"
+  /health/live:
+    get:
+      summary: Liveness probe
+      operationId: healthLive
+      responses:
+        "200":
+          description: Process is alive
+  /health/ready:
+    get:
+      summary: Readiness probe
+      operationId: healthReady
+      responses:
+        "200":
+          description: Ready
+        "503":
+          description: Not ready
+  /health/startup:
+    get:
+      summary: Startup probe, 503 until all models are loaded
+      operationId: healthStartup
+      responses:
+        "200":
+          description: Models loaded
+        "503":
+          description: Still loading
+  /metrics:
+    get:
+      summary: Prometheus metrics
+      operationId: metrics
+      responses:
+        "200":
+          description: Metrics exposition
+          content:
+            text/plain: {}
+components:
+  schemas:
+    Direction:
+      type: string
+      enum: [input, output]
+    Verdict:
+      type: string
+      enum: [PASS, FLAG, REDACT, BLOCK]
+    BatchScanRequest:
+      type: object
+      required: [turn_id, tenant_id, guardrail_ids, content]
+      properties:
+        turn_id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+        guardrail_ids:
+          type: array
+          minItems: 1
+          items:
+            type: string
+        content:
+          type: string
+        direction:
+          $ref: "#/components/schemas/Direction"
+        conversation_id:
+          type: [string, "null"]
+          format: uuid
+        parameters:
+          type: object
+    SingleScanRequest:
+      type: object
+      required: [turn_id, tenant_id, guardrail_id, content]
+      properties:
+        turn_id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+        guardrail_id:
+          type: string
+        content:
+          type: string
+        direction:
+          $ref: "#/components/schemas/Direction"
+        parameters:
+          type: object
+    ScannerResult:
+      type: object
+      required: [guardrail_id, verdict, confidence, latency_ms]
+      properties:
+        guardrail_id:
+          type: string
+        verdict:
+          $ref: "#/components/schemas/Verdict"
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+        triggered_rules:
+          type: array
+          items:
+            type: string
+        redacted_content:
+          type: [string, "null"]
+        latency_ms:
+          type: integer
+    BatchScanResponse:
+      type: object
+      required: [turn_id, results, overall_verdict, total_latency_ms]
+      properties:
+        turn_id:
+          type: string
+          format: uuid
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScannerResult"
+        overall_verdict:
+          $ref: "#/components/schemas/Verdict"
+        total_latency_ms:
+          type: integer
+    ScanResult:
+      type: object
+      required: [turn_id, result]
+      properties:
+        turn_id:
+          type: string
+          format: uuid
+        result:
+          $ref: "#/components/schemas/ScannerResult"

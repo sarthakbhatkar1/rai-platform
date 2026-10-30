@@ -1,0 +1,52 @@
+# Root workspace configuration for Arbiter. Tooling (ruff, mypy, pytest) is
+# configured here and inherited by every service and package. Per service
+# dependencies live in each service pyproject.toml; uv manages them with the path
+# sources declared there.
+
+[tool.uv.workspace]
+members = [
+    "packages/arbiter-commons",
+    "packages/arbiter-testing",
+    "services/gateway",
+    "services/guardrail",
+    "services/management",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+extend-exclude = [
+    "**/grpc_gen/**",
+    "**/migrations/versions/**",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "C4", "SIM", "PL", "RUF"]
+ignore = [
+    "PLR0913",  # many function arguments are common in constructors here
+    "PLR2004",  # magic values are acceptable in tests
+]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["PLR2004", "S101"]
+
+[tool.mypy]
+python_version = "3.11"
+warn_unused_configs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = false
+ignore_missing_imports = true
+exclude = [
+    "grpc_gen",
+    "migrations/versions",
+    "tests",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+addopts = "-q"
+testpaths = ["services", "packages"]
+filterwarnings = ["ignore::DeprecationWarning"]

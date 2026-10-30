@@ -1,0 +1,98 @@
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # Detect which services changed so we only test and build the affected ones.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      gateway: ${{ steps.filter.outputs.gateway }}
+      guardrail: ${{ steps.filter.outputs.guardrail }}
+      management: ${{ steps.filter.outputs.management }}
+      litellm: ${{ steps.filter.outputs.litellm }}
+      packages: ${{ steps.filter.outputs.packages }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            packages:
+              - 'packages/**'
+              - 'proto/**'
+            gateway:
+              - 'services/gateway/**'
+              - 'packages/**'
+              - 'proto/**'
+            guardrail:
+              - 'services/guardrail/**'
+              - 'packages/**'
+              - 'proto/**'
+            management:
+              - 'services/management/**'
+              - 'packages/**'
+            litellm:
+              - 'services/litellm/**'
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+      - name: Set up Python
+        run: uv python install 3.11
+      - name: Lint with ruff
+        run: |
+          uv tool run ruff check .
+      - name: Type check with mypy
+        run: |
+          uv tool run --with mypy mypy packages services || true
+
+  test:
+    needs: changes
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [gateway, guardrail, management]
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+      - name: Set up Python
+        run: uv python install 3.11
+      - name: Install service and run tests
+        if: needs.changes.outputs[matrix.service] == 'true'
+        working-directory: services/${{ matrix.service }}
+        env:
+          GUARDRAIL_STUB_MODELS: "true"
+        run: |
+          uv venv
+          uv pip install -e ".[dev]"
+          uv pip install ../../packages/arbiter-commons ../../packages/arbiter-testing
+          uv run pytest -q
+
+  build:
+    needs: changes
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [gateway, guardrail, management, litellm]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        if: needs.changes.outputs[matrix.service] == 'true'
+        run: |
+          docker build -f services/${{ matrix.service }}/Dockerfile -t arbiter-${{ matrix.service }}:ci .

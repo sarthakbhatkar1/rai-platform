@@ -1,0 +1,165 @@
+"""Parallel scanner execution pipeline.
+
+Resolves guardrail ids to scanners and runs them concurrently with
+asyncio.gather. Per request idempotency caching by turn_id is applied around the
+batch so repeated turns return cached results. A per scanner timeout bounds tail
+latency, and a failing scanner degrades to a BLOCK result rather than failing the
+whole batch.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from typing import Any
+from uuid import UUID
+
+from arbiter_commons.errors import GuardrailError
+from arbiter_commons.logging import get_logger
+from arbiter_commons.schemas.scan import (
+    BatchScanResponse,
+    ScannerResult,
+    Verdict,
+)
+from arbiter_commons.tracing import SpanAttr, get_tracer
+
+from src.cache.result_cache import ResultCache
+from src.engine.decision import aggregate_verdict
+from src.registry.registry import ScannerRegistry
+
+_log = get_logger(__name__)
+_tracer = get_tracer(__name__)
+
+
+class ScanPipeline:
+    """Executes guardrail scanners in parallel with caching and timeouts."""
+
+    def __init__(
+        self,
+        registry: ScannerRegistry,
+        cache: ResultCache,
+        *,
+        scanner_timeout_seconds: float,
+    ) -> None:
+        """Initialize the pipeline.
+
+        Args:
+            registry: Scanner registry to resolve guardrail ids.
+            cache: Redis backed idempotency cache.
+            scanner_timeout_seconds: Per scanner timeout bound.
+        """
+
+        self._registry = registry
+        self._cache = cache
+        self._timeout = scanner_timeout_seconds
+
+    async def run_batch(
+        self,
+        *,
+        turn_id: UUID,
+        tenant_id: str,
+        guardrail_ids: list[str],
+        content: str,
+        direction: str,
+        parameters: dict[str, dict[str, Any]] | None = None,
+    ) -> BatchScanResponse:
+        """Run a batch of guardrails concurrently and aggregate the verdict.
+
+        Args:
+            turn_id: Idempotency key for the conversation turn.
+            tenant_id: Owning tenant identifier.
+            guardrail_ids: Guardrail ids to execute.
+            content: Text to scan.
+            direction: input or output.
+            parameters: Optional per guardrail parameter overrides.
+
+        Returns:
+            A :class:`BatchScanResponse` with per scanner results.
+        """
+
+        parameters = parameters or {}
+        start = time.perf_counter()
+
+        with _tracer.start_as_current_span("guardrail.run_batch") as span:
+            span.set_attribute(SpanAttr.TENANT_ID, tenant_id)
+            span.set_attribute(SpanAttr.TURN_ID, str(turn_id))
+            span.set_attribute(SpanAttr.DIRECTION, direction)
+
+            results = await asyncio.gather(
+                *[
+                    self._run_one(
+                        turn_id=turn_id,
+                        guardrail_id=gid,
+                        content=content,
+                        direction=direction,
+                        parameters=parameters.get(gid, {}),
+                    )
+                    for gid in guardrail_ids
+                ]
+            )
+
+            overall = aggregate_verdict(results)
+            total_latency_ms = int((time.perf_counter() - start) * 1000)
+            span.set_attribute(SpanAttr.VERDICT, overall.value)
+
+        return BatchScanResponse(
+            turn_id=turn_id,
+            results=results,
+            overall_verdict=overall,
+            total_latency_ms=total_latency_ms,
+        )
+
+    async def _run_one(
+        self,
+        *,
+        turn_id: UUID,
+        guardrail_id: str,
+        content: str,
+        direction: str,
+        parameters: dict[str, Any],
+    ) -> ScannerResult:
+        """Run a single guardrail with caching, timeout, and failure handling."""
+
+        cached = await self._cache.get(turn_id, guardrail_id)
+        if cached is not None:
+            _log.debug("scan_cache_hit", turn_id=str(turn_id), guardrail_id=guardrail_id)
+            return cached
+
+        try:
+            scanner = self._registry.get(guardrail_id)
+            result = await asyncio.wait_for(
+                scanner.scan(content, direction=direction, parameters=parameters),
+                timeout=self._timeout,
+            )
+        except asyncio.TimeoutError:
+            _log.warning(
+                "scan_timeout", guardrail_id=guardrail_id, timeout_s=self._timeout
+            )
+            return self._failure_result(guardrail_id, "TIMEOUT")
+        except GuardrailError as exc:
+            _log.error("scan_failed", guardrail_id=guardrail_id, error=str(exc))
+            return self._failure_result(guardrail_id, "SCANNER_ERROR")
+
+        await self._cache.set(turn_id, guardrail_id, result)
+        return result
+
+    @staticmethod
+    def _failure_result(guardrail_id: str, reason: str) -> ScannerResult:
+        """Return a BLOCK result for a failed scanner (fail closed locally).
+
+        Args:
+            guardrail_id: The scanner that failed.
+            reason: Machine readable failure reason as a triggered rule.
+
+        Returns:
+            A BLOCK :class:`ScannerResult` so the gateway can apply policy.
+        """
+
+        return ScannerResult(
+            guardrail_id=guardrail_id,
+            verdict=Verdict.BLOCK,
+            confidence=0.0,
+            triggered_rules=[reason],
+            redacted_content=None,
+            latency_ms=0,
+        )
