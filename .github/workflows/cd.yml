@@ -51,10 +51,10 @@ jobs:
         uses: azure/setup-helm@v4
       - name: Lint umbrella chart
         run: |
-          helm lint infra/helm/arbiter
+          helm lint infra/helm/vanllm
       - name: Lint observability chart
         run: |
           helm lint infra/helm/observability
       - name: Template render smoke test
         run: |
-          helm template arbiter infra/helm/arbiter > /dev/null
+          helm template vanllm infra/helm/vanllm > /dev/null

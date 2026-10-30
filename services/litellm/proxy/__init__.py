@@ -1,1 +1,1 @@
-"""Custom LiteLLM proxy extensions for Arbiter."""
+"""Custom LiteLLM proxy extensions for VanLLM."""

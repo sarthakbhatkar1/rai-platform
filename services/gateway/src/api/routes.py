@@ -10,8 +10,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
-from arbiter_commons.errors import ForbiddenError
-from arbiter_commons.health import HealthStatus
+from vanllm_commons.errors import ForbiddenError
+from vanllm_commons.health import HealthStatus
 
 from src.api.schemas import (
     ChatRequest,

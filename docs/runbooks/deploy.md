@@ -1,6 +1,6 @@
-# Runbook: Deploy Arbiter to AKS
+# Runbook: Deploy VanLLM to AKS
 
-This runbook covers a full deploy of Arbiter to an Azure Kubernetes Service
+This runbook covers a full deploy of VanLLM to an Azure Kubernetes Service
 cluster. It assumes you have Contributor access to the target subscription and
 the az, kubectl, and helm CLIs installed.
 
@@ -27,13 +27,13 @@ az aks get-credentials \
 
 ## 3. Create the application secret
 
-Arbiter never reads secrets from config files. Create the Kubernetes Secret the
+VanLLM never reads secrets from config files. Create the Kubernetes Secret the
 Helm charts reference:
 
 ```bash
-kubectl create namespace arbiter
-kubectl create secret generic arbiter-secrets -n arbiter \
-  --from-literal=database-url="postgresql+asyncpg://arbiter:PASSWORD@PG_FQDN:5432/arbiter" \
+kubectl create namespace vanllm
+kubectl create secret generic vanllm-secrets -n vanllm \
+  --from-literal=database-url="postgresql+asyncpg://vanllm:PASSWORD@PG_FQDN:5432/vanllm" \
   --from-literal=api-key-pepper="$(openssl rand -hex 32)" \
   --from-literal=admin-token="$(openssl rand -hex 32)" \
   --from-literal=service-token="$(openssl rand -hex 32)" \
@@ -54,13 +54,13 @@ helm upgrade --install observability infra/helm/observability \
   -n observability --create-namespace
 ```
 
-## 5. Deploy Arbiter
+## 5. Deploy VanLLM
 
 ```bash
-helm dependency build infra/helm/arbiter
-helm upgrade --install arbiter infra/helm/arbiter \
-  -n arbiter \
-  -f infra/helm/arbiter/values.prod.yaml \
+helm dependency build infra/helm/vanllm
+helm upgrade --install vanllm infra/helm/vanllm \
+  -n vanllm \
+  -f infra/helm/vanllm/values.prod.yaml \
   --set global.image.tag="$GIT_SHA"
 ```
 
@@ -70,20 +70,20 @@ head in its entrypoint).
 ## 6. Verify
 
 ```bash
-kubectl -n arbiter rollout status deploy/arbiter-management
-kubectl -n arbiter rollout status deploy/arbiter-guardrail
-kubectl -n arbiter rollout status deploy/arbiter-litellm
-kubectl -n arbiter rollout status deploy/arbiter-gateway
+kubectl -n vanllm rollout status deploy/vanllm-management
+kubectl -n vanllm rollout status deploy/vanllm-guardrail
+kubectl -n vanllm rollout status deploy/vanllm-litellm
+kubectl -n vanllm rollout status deploy/vanllm-gateway
 
 # Smoke test through the gateway load balancer.
-GATEWAY_IP=$(kubectl -n arbiter get svc arbiter-gateway -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+GATEWAY_IP=$(kubectl -n vanllm get svc vanllm-gateway -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
 curl -fsS "http://$GATEWAY_IP:8000/health/ready"
 ```
 
 ## 7. Seed a tenant
 
 ```bash
-ARBITER_MANAGEMENT_URL="http://$MANAGEMENT_IP:8003" python scripts/seed-tenant.py
+VANLLM_MANAGEMENT_URL="http://$MANAGEMENT_IP:8003" python scripts/seed-tenant.py
 ```
 
 ## Rollback
@@ -91,7 +91,7 @@ ARBITER_MANAGEMENT_URL="http://$MANAGEMENT_IP:8003" python scripts/seed-tenant.p
 Helm keeps revision history. To roll back the previous release:
 
 ```bash
-helm -n arbiter rollback arbiter
+helm -n vanllm rollback vanllm
 ```
 
 Policy rollback is independent and uses the management API

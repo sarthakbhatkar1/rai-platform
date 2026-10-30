@@ -6,11 +6,11 @@
 
 syntax = "proto3";
 
-package arbiter.guardrail.v1;
+package vanllm.guardrail.v1;
 
-option go_package = "github.com/arbiter/guardrail/v1;guardrailv1";
+option go_package = "github.com/vanllm/guardrail/v1;guardrailv1";
 
-// Verdict mirrors arbiter_commons.schemas.scan.Verdict.
+// Verdict mirrors vanllm_commons.schemas.scan.Verdict.
 enum Verdict {
   VERDICT_UNSPECIFIED = 0;
   PASS = 1;

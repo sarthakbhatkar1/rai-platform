@@ -1,4 +1,4 @@
-# Prometheus scrape configuration for the local Arbiter stack.
+# Prometheus scrape configuration for the local VanLLM stack.
 # Each service exposes /metrics on its HTTP port.
 
 global:

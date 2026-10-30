@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import httpx
 
-from arbiter_commons.errors import PolicyNotFoundError, UpstreamUnavailableError
-from arbiter_commons.logging import get_logger
-from arbiter_commons.schemas.policy import TenantPolicy
+from vanllm_commons.errors import PolicyNotFoundError, UpstreamUnavailableError
+from vanllm_commons.logging import get_logger
+from vanllm_commons.schemas.policy import TenantPolicy
 
 _log = get_logger(__name__)
 

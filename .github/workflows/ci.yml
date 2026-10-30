@@ -80,7 +80,7 @@ jobs:
         run: |
           uv venv
           uv pip install -e ".[dev]"
-          uv pip install ../../packages/arbiter-commons ../../packages/arbiter-testing
+          uv pip install ../../packages/vanllm-commons ../../packages/vanllm-testing
           # The gRPC stubs are generated, not committed; some tests import them.
           uv pip install grpcio-tools
           uv run python ../../scripts/gen_proto.py
@@ -98,4 +98,4 @@ jobs:
       - name: Build image
         if: needs.changes.outputs[matrix.service] == 'true'
         run: |
-          docker build -f services/${{ matrix.service }}/Dockerfile -t arbiter-${{ matrix.service }}:ci .
+          docker build -f services/${{ matrix.service }}/Dockerfile -t vanllm-${{ matrix.service }}:ci .

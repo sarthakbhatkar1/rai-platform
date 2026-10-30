@@ -1,1 +1,1 @@
-"""Arbiter management service source package."""
+"""VanLLM management service source package."""

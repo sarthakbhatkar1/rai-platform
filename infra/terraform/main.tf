@@ -1,4 +1,4 @@
-# Core Arbiter infrastructure on Azure: resource group, AKS with a system and an
+# Core VanLLM infrastructure on Azure: resource group, AKS with a system and an
 # optional GPU node pool, a flexible Postgres server, and an Azure Cache for
 # Redis instance. Application secrets are stored in Key Vault and mounted into
 # the cluster via the secrets store CSI driver, configured outside this module.
@@ -6,7 +6,7 @@
 locals {
   name = "${var.prefix}-${var.environment}"
   tags = {
-    project     = "arbiter"
+    project     = "vanllm"
     environment = var.environment
     managed_by  = "terraform"
   }
@@ -60,7 +60,7 @@ resource "azurerm_postgresql_flexible_server" "this" {
   resource_group_name    = azurerm_resource_group.this.name
   location               = azurerm_resource_group.this.location
   version                = "16"
-  administrator_login    = "arbiter"
+  administrator_login    = "vanllm"
   administrator_password = var.postgres_admin_password
   sku_name               = var.postgres_sku
   storage_mb             = 32768
@@ -68,8 +68,8 @@ resource "azurerm_postgresql_flexible_server" "this" {
   tags                   = local.tags
 }
 
-resource "azurerm_postgresql_flexible_server_database" "arbiter" {
-  name      = "arbiter"
+resource "azurerm_postgresql_flexible_server_database" "vanllm" {
+  name      = "vanllm"
   server_id = azurerm_postgresql_flexible_server.this.id
   charset   = "UTF8"
   collation = "en_US.utf8"

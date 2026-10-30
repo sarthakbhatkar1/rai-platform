@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 
-from arbiter_commons.logging import get_logger
+from vanllm_commons.logging import get_logger
 
 from src.config import GuardrailSettings
 from src.registry.registry import ScannerRegistry

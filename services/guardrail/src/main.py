@@ -16,9 +16,9 @@ import uvicorn
 from fastapi import FastAPI
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
-from arbiter_commons.health import HealthRegistry, LivenessCheck, ReadinessCheck, StartupCheck
-from arbiter_commons.logging import configure_logging, get_logger
-from arbiter_commons.tracing import setup_tracer
+from vanllm_commons.health import HealthRegistry, LivenessCheck, ReadinessCheck, StartupCheck
+from vanllm_commons.logging import configure_logging, get_logger
+from vanllm_commons.tracing import setup_tracer
 
 from src.api.routes import router
 from src.audit.emitter import AuditEmitter
@@ -93,7 +93,7 @@ def _build_app(settings: GuardrailSettings) -> FastAPI:
             shutdown_inference_executor()
 
     app = FastAPI(
-        title="Arbiter Guardrail Service",
+        title="VanLLM Guardrail Service",
         version="0.1.0",
         lifespan=lifespan,
     )

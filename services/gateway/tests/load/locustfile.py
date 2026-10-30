@@ -4,7 +4,7 @@ Run via "make benchmark" or directly:
 
     locust -f services/gateway/tests/load/locustfile.py --host http://localhost:8000
 
-Set ARBITER_API_KEY and ARBITER_TENANT in the environment to authenticate.
+Set VANLLM_API_KEY and VANLLM_TENANT in the environment to authenticate.
 """
 
 from __future__ import annotations
@@ -14,8 +14,8 @@ import uuid
 
 from locust import HttpUser, between, task
 
-_API_KEY = os.environ.get("ARBITER_API_KEY", "local-dev-key")
-_TENANT = os.environ.get("ARBITER_TENANT", "tenant-test")
+_API_KEY = os.environ.get("VANLLM_API_KEY", "local-dev-key")
+_TENANT = os.environ.get("VANLLM_TENANT", "tenant-test")
 
 
 class ChatUser(HttpUser):
@@ -44,7 +44,7 @@ class ChatUser(HttpUser):
             "turn_id": str(uuid.uuid4()),
             "messages": [{"role": "user", "content": content}],
         }
-        headers = {"x-arbiter-key": _API_KEY, "x-arbiter-tenant": _TENANT}
+        headers = {"x-vanllm-key": _API_KEY, "x-vanllm-tenant": _TENANT}
         with self.client.post(
             "/v1/chat", json=payload, headers=headers, catch_response=True
         ) as response:

@@ -15,15 +15,15 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
-from arbiter_commons.errors import (
-    ArbiterError,
+from vanllm_commons.errors import (
+    VanLLMError,
     CircuitOpenError,
     ForbiddenError,
     PolicyNotFoundError,
     RateLimitError,
     UpstreamUnavailableError,
 )
-from arbiter_commons.logging import get_logger
+from vanllm_commons.logging import get_logger
 
 _log = get_logger(__name__)
 
@@ -76,7 +76,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         raw_key = request.headers.get(self._header_name)
-        tenant_id = request.headers.get("x-arbiter-tenant")
+        tenant_id = request.headers.get("x-vanllm-tenant")
         if not raw_key or not tenant_id:
             return JSONResponse(
                 status_code=401,
@@ -108,7 +108,7 @@ class ErrorTranslationMiddleware(BaseHTTPMiddleware):
     """Translates domain errors into HTTP responses with proper status codes."""
 
     async def dispatch(self, request: Request, call_next):  # noqa: PLR0911
-        """Run the request, mapping known Arbiter errors to HTTP responses.
+        """Run the request, mapping known VanLLM errors to HTTP responses.
 
         One explicit branch per error type keeps each status code and header
         easy to audit, hence the many return statements.
@@ -142,8 +142,8 @@ class ErrorTranslationMiddleware(BaseHTTPMiddleware):
             return JSONResponse(
                 status_code=404, content={"error": exc.code, "message": exc.message}
             )
-        except ArbiterError as exc:
-            _log.error("unhandled_arbiter_error", code=exc.code, message=exc.message)
+        except VanLLMError as exc:
+            _log.error("unhandled_vanllm_error", code=exc.code, message=exc.message)
             return JSONResponse(
                 status_code=500, content={"error": exc.code, "message": exc.message}
             )

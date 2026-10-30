@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: Arbiter Guardrail API
+  title: VanLLM Guardrail API
   version: 0.1.0
   description: >
     Internal scanner executor. The hot path is gRPC (see proto/guardrail.proto);

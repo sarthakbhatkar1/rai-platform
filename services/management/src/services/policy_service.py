@@ -11,9 +11,9 @@ from __future__ import annotations
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from arbiter_commons.errors import PolicyNotFoundError
-from arbiter_commons.logging import get_logger
-from arbiter_commons.schemas.policy import TenantPolicy
+from vanllm_commons.errors import PolicyNotFoundError
+from vanllm_commons.logging import get_logger
+from vanllm_commons.schemas.policy import TenantPolicy
 
 from src.db.models import PolicyVersion
 from src.services.event_publisher import EventPublisher

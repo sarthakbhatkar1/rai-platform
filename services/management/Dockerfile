@@ -24,7 +24,7 @@ WORKDIR /build/services/management
 RUN uv venv /opt/venv \
     && . /opt/venv/bin/activate \
     && uv pip install --python /opt/venv/bin/python -e . \
-    && uv pip install --python /opt/venv/bin/python ../../packages/arbiter-commons
+    && uv pip install --python /opt/venv/bin/python ../../packages/vanllm-commons
 
 
 FROM python:3.11-slim AS runtime
@@ -33,13 +33,13 @@ ENV PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:${PATH}" \
     PYTHONPATH="/app"
 
-RUN groupadd --system arbiter && useradd --system --gid arbiter --create-home arbiter
+RUN groupadd --system vanllm && useradd --system --gid vanllm --create-home vanllm
 
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /build/services/management /app
 
 WORKDIR /app
-USER arbiter
+USER vanllm
 
 EXPOSE 8003
 

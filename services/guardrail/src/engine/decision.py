@@ -1,12 +1,12 @@
 """Verdict aggregation for a batch of scanner results.
 
 The overall verdict for a batch is the most severe verdict across all scanners.
-Severity ordering lives in arbiter_commons so producers and consumers agree.
+Severity ordering lives in vanllm_commons so producers and consumers agree.
 """
 
 from __future__ import annotations
 
-from arbiter_commons.schemas.scan import ScannerResult, Verdict, most_severe
+from vanllm_commons.schemas.scan import ScannerResult, Verdict, most_severe
 
 
 def aggregate_verdict(results: list[ScannerResult]) -> Verdict:

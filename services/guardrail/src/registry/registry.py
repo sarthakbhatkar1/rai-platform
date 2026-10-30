@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from arbiter_commons.errors import GuardrailError
+from vanllm_commons.errors import GuardrailError
 
 from src.registry.base import BaseScanner
 

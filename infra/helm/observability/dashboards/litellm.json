@@ -1,7 +1,7 @@
 {
-  "uid": "arbiter-litellm",
-  "title": "Arbiter LiteLLM",
-  "tags": ["arbiter", "litellm"],
+  "uid": "vanllm-litellm",
+  "title": "VanLLM LiteLLM",
+  "tags": ["vanllm", "litellm"],
   "timezone": "browser",
   "schemaVersion": 39,
   "version": 1,

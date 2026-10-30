@@ -18,7 +18,7 @@ class _NullPublisher:
 async def test_versions_are_monotonic_and_rollback_works(session) -> None:
     """Creating versions increments monotonically and rollback re-points active."""
 
-    from arbiter_testing.factories import TenantPolicyFactory
+    from vanllm_testing.factories import TenantPolicyFactory
 
     from src.db.models import Tenant, TenantStatus
     from src.services.policy_service import PolicyService

@@ -8,7 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from arbiter_commons.schemas.policy import TenantPolicy
+from vanllm_commons.schemas.policy import TenantPolicy
 
 
 class CreateTenantRequest(BaseModel):

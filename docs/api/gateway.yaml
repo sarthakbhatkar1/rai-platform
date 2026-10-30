@@ -1,13 +1,13 @@
 openapi: 3.1.0
 info:
-  title: Arbiter Gateway API
+  title: VanLLM Gateway API
   version: 0.1.0
   description: >
     External entrypoint for guarded LLM completions. Authenticated with an API
-    key header and a tenant header. Every response carries arbiter metadata
+    key header and a tenant header. Every response carries vanllm metadata
     describing the guardrail decision.
 servers:
-  - url: https://api.arbiter.example.com
+  - url: https://api.vanllm.example.com
     description: Production
   - url: http://localhost:8000
     description: Local
@@ -98,11 +98,11 @@ components:
     ApiKeyAuth:
       type: apiKey
       in: header
-      name: x-arbiter-key
+      name: x-vanllm-key
     TenantHeader:
       type: apiKey
       in: header
-      name: x-arbiter-tenant
+      name: x-vanllm-tenant
   responses:
     Unauthorized:
       description: Missing or invalid credentials
@@ -113,7 +113,7 @@ components:
     TenantMismatch:
       description: >
         The body tenant_id differs from the tenant the API key was verified for
-        (the x-arbiter-tenant header). Error code tenant_mismatch.
+        (the x-vanllm-tenant header). Error code tenant_mismatch.
       content:
         application/json:
           schema:
@@ -185,7 +185,7 @@ components:
           type: [string, "null"]
         metadata:
           type: object
-    ArbiterMeta:
+    VanLLMMeta:
       type: object
       required: [turn_id, blocked, input_verdict, execution_mode, scan_latency_ms]
       properties:
@@ -210,10 +210,10 @@ components:
           type: integer
     ChatResponse:
       type: object
-      required: [arbiter]
+      required: [vanllm]
       properties:
-        arbiter:
-          $ref: "#/components/schemas/ArbiterMeta"
+        vanllm:
+          $ref: "#/components/schemas/VanLLMMeta"
         completion:
           type: [object, "null"]
         message:

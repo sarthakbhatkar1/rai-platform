@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from arbiter_testing.factories import TenantPolicyFactory
+from vanllm_testing.factories import TenantPolicyFactory
 
 from src.db.models import TenantStatus
 from src.services.policy_service import PolicyService

@@ -17,9 +17,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 
-from arbiter_commons.logging import get_logger
-from arbiter_commons.schemas.policy import TenantPolicy
-from arbiter_commons.schemas.scan import Verdict, most_severe
+from vanllm_commons.logging import get_logger
+from vanllm_commons.schemas.policy import TenantPolicy
+from vanllm_commons.schemas.scan import Verdict, most_severe
 
 from src.api.schemas import ChatResponse
 from src.orchestrator.assembler import (

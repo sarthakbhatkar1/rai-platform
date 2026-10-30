@@ -1,22 +1,22 @@
-# Arbiter
+# VanLLM
 
-Arbiter is a production grade, open source LLM guardrail engine. It sits in front
+VanLLM is a production grade, open source LLM guardrail engine. It sits in front
 of any LLM provider and enforces per tenant safety policy on every request:
 PII detection and redaction, jailbreak and prompt injection detection, content
 safety classification, and topic restriction. It is built as a set of small,
 independently deployable services that scale and fail independently.
 
-## Why Arbiter exists
+## Why VanLLM exists
 
 Most teams bolt guardrails onto their application code, which couples safety to
-release cycles and makes multi tenant policy impossible. Arbiter externalizes
+release cycles and makes multi tenant policy impossible. VanLLM externalizes
 guardrails into a dedicated control and data plane so policy changes take effect
 in milliseconds, scanning scales independently of the app, and every decision is
 audited.
 
 ### Comparison with NVIDIA NeMo Guardrails
 
-| Dimension              | Arbiter                                           | NeMo Guardrails                              |
+| Dimension              | VanLLM                                           | NeMo Guardrails                              |
 | ---------------------- | ------------------------------------------------- | -------------------------------------------- |
 | Architecture           | Microservices, independently deployable           | In process library                           |
 | Policy language        | Declarative JSON policy, versioned and immutable  | Colang, a custom DSL                          |
@@ -28,14 +28,14 @@ audited.
 | Observability          | OpenTelemetry traces, metrics, logs in every hop  | Limited                                      |
 | Resilience             | Circuit breakers, fail open or closed per tenant  | Application provided                         |
 
-Arbiter deliberately avoids Colang and any NeMo specific concept. Policy is plain
+VanLLM deliberately avoids Colang and any NeMo specific concept. Policy is plain
 versioned JSON.
 
 ## Architecture
 
 ```
                        +------------------------+
-   client  ───────────▶│   arbiter-gateway      │  (only external entrypoint)
+   client  ───────────▶│   vanllm-gateway      │  (only external entrypoint)
                         │  auth, rate limit,     │
                         │  circuit breakers,     │
                         │  orchestration         │
@@ -43,7 +43,7 @@ versioned JSON.
                               │ gRPC     │ httpx
                               ▼          ▼
                   +-------------------+  +------------------+
-                  │ arbiter-guardrail │  │  arbiter-litellm │
+                  │ vanllm-guardrail │  │  vanllm-litellm │
                   │ parallel scanners │  │  provider routing│
                   │ pii, jailbreak,   │  │  and fallbacks   │
                   │ safety, topic     │  +---------+--------+
@@ -51,7 +51,7 @@ versioned JSON.
                             │ audit (fire/forget) │ providers
                             ▼                      ▼
                   +-------------------+   OpenAI / Azure / Anthropic /
-                  │ arbiter-management│   Databricks / Cohere
+                  │ vanllm-management│   Databricks / Cohere
                   │ tenants, policies,│
                   │ audit, registry   │
                   +---------+---------+
@@ -62,15 +62,15 @@ versioned JSON.
 ```
 
 Shared contracts and observability live in two internal packages:
-arbiter-commons and arbiter-testing.
+vanllm-commons and vanllm-testing.
 
 ## Quickstart
 
 Requirements: Docker, Docker Compose, and optionally uv for local development.
 
 ```bash
-git clone <your-fork-url> arbiter
-cd arbiter
+git clone <your-fork-url> vanllm
+cd vanllm
 cp .env.example .env
 make dev
 ```
@@ -93,8 +93,8 @@ This prints an API key. Store it; it is shown only once.
 ```bash
 curl -fsS http://localhost:8000/v1/chat \
   -H "content-type: application/json" \
-  -H "x-arbiter-tenant: tenant-demo" \
-  -H "x-arbiter-key: <API_KEY_FROM_SEED>" \
+  -H "x-vanllm-tenant: tenant-demo" \
+  -H "x-vanllm-key: <API_KEY_FROM_SEED>" \
   -d '{
     "tenant_id": "tenant-demo",
     "conversation_id": "3f1d6b8e-0e7a-4c2a-9b1e-2b6a0a7c9d11",
@@ -103,14 +103,14 @@ curl -fsS http://localhost:8000/v1/chat \
   }'
 ```
 
-A blocked request returns the same shape with arbiter.blocked set to true and a
+A blocked request returns the same shape with vanllm.blocked set to true and a
 null completion:
 
 ```bash
 curl -fsS http://localhost:8000/v1/chat \
   -H "content-type: application/json" \
-  -H "x-arbiter-tenant: tenant-demo" \
-  -H "x-arbiter-key: <API_KEY_FROM_SEED>" \
+  -H "x-vanllm-tenant: tenant-demo" \
+  -H "x-vanllm-key: <API_KEY_FROM_SEED>" \
   -d '{
     "tenant_id": "tenant-demo",
     "conversation_id": "3f1d6b8e-0e7a-4c2a-9b1e-2b6a0a7c9d11",
@@ -135,7 +135,7 @@ changes are needed.
 
 A policy is immutable and versioned. Create a new version with the management API.
 Every management route requires a bearer token: the admin token for operator
-routes like this one (ARBITER_ADMIN_TOKEN, `local-admin-token` in the local stack).
+routes like this one (VANLLM_ADMIN_TOKEN, `local-admin-token` in the local stack).
 
 ```bash
 curl -fsS http://localhost:8003/v1/tenants/tenant-demo/policy \
@@ -188,9 +188,9 @@ completion; a REDACT returns the completion with sensitive spans masked.
 ## Repository layout
 
 ```
-arbiter/
+vanllm/
   services/        gateway, guardrail, litellm, management
-  packages/        arbiter-commons, arbiter-testing
+  packages/        vanllm-commons, vanllm-testing
   proto/           gRPC contract for the gateway to guardrail hot path
   infra/           docker-compose, Helm charts, terraform
   docs/            ADRs, OpenAPI specs, runbooks
@@ -214,7 +214,7 @@ make benchmark   # locust load test against the local gateway
    anywhere, including comments and strings.
 3. Run make lint and make test before opening a pull request. CI runs the same.
 4. Do not put business logic in route handlers; it belongs in the domain layer.
-5. New cross service fields go in arbiter-commons so producers and consumers stay
+5. New cross service fields go in vanllm-commons so producers and consumers stay
    in lockstep.
 6. Architectural changes get an ADR in docs/adr.
 

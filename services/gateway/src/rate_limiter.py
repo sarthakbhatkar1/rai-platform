@@ -13,8 +13,8 @@ import asyncio
 import redis.asyncio as redis
 from redis.exceptions import RedisError
 
-from arbiter_commons.errors import RateLimitError
-from arbiter_commons.logging import get_logger
+from vanllm_commons.errors import RateLimitError
+from vanllm_commons.logging import get_logger
 
 _log = get_logger(__name__)
 
@@ -35,8 +35,8 @@ return 0
 _WINDOW_SECONDS = 60
 _REDIS_TIMEOUT_SECONDS = 0.25
 
-_RPM_KEY = "arbiter:ratelimit:rpm:{tenant_id}"
-_TPM_KEY = "arbiter:ratelimit:tpm:{tenant_id}"
+_RPM_KEY = "vanllm:ratelimit:rpm:{tenant_id}"
+_TPM_KEY = "vanllm:ratelimit:tpm:{tenant_id}"
 
 
 class RateLimiter:

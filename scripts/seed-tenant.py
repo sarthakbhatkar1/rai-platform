@@ -2,8 +2,8 @@
 
 Run with: make seed (or uv run python scripts/seed-tenant.py)
 
-Reads the management base URL from ARBITER_MANAGEMENT_URL and the admin token
-from ARBITER_ADMIN_TOKEN, both defaulting to the local stack. Prints the
+Reads the management base URL from VANLLM_MANAGEMENT_URL and the admin token
+from VANLLM_ADMIN_TOKEN, both defaulting to the local stack. Prints the
 provisioned API key once; store it, it is not retrievable again.
 """
 
@@ -15,10 +15,10 @@ import uuid
 
 import httpx
 
-_MANAGEMENT_URL = os.environ.get("ARBITER_MANAGEMENT_URL", "http://localhost:8003")
-_TENANT_ID = os.environ.get("ARBITER_SEED_TENANT", "tenant-demo")
+_MANAGEMENT_URL = os.environ.get("VANLLM_MANAGEMENT_URL", "http://localhost:8003")
+_TENANT_ID = os.environ.get("VANLLM_SEED_TENANT", "tenant-demo")
 # Matches the docker-compose default. Production deployments set their own.
-_ADMIN_TOKEN = os.environ.get("ARBITER_ADMIN_TOKEN", "local-admin-token")
+_ADMIN_TOKEN = os.environ.get("VANLLM_ADMIN_TOKEN", "local-admin-token")
 _TIMEOUT = httpx.Timeout(10.0)
 
 

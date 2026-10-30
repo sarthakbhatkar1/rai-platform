@@ -25,7 +25,7 @@ def get_inference_executor(max_workers: int = 4) -> ThreadPoolExecutor:
     global _executor
     if _executor is None:
         _executor = ThreadPoolExecutor(
-            max_workers=max_workers, thread_name_prefix="arbiter-inference"
+            max_workers=max_workers, thread_name_prefix="vanllm-inference"
         )
     return _executor
 

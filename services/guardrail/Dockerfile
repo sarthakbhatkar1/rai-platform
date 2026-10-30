@@ -30,7 +30,7 @@ RUN uv venv /opt/venv \
     && . /opt/venv/bin/activate \
     && uv pip install --python /opt/venv/bin/python -e . \
     && uv pip install --python /opt/venv/bin/python \
-        ../../packages/arbiter-commons grpcio-tools \
+        ../../packages/vanllm-commons grpcio-tools \
     && bash /build/scripts/gen_proto.sh
 
 
@@ -41,14 +41,14 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONPATH="/app"
 
 # Create a non-root user to run the service.
-RUN groupadd --system arbiter && useradd --system --gid arbiter --create-home arbiter
+RUN groupadd --system vanllm && useradd --system --gid vanllm --create-home vanllm
 
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /build/services/guardrail /app
 COPY --from=builder /build/proto /proto
 
 WORKDIR /app
-USER arbiter
+USER vanllm
 
 EXPOSE 8001 50051
 

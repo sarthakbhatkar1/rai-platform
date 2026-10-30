@@ -15,8 +15,8 @@ import contextlib
 
 from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
 
-from arbiter_commons.logging import get_logger
-from arbiter_commons.schemas.audit import AuditEvent
+from vanllm_commons.logging import get_logger
+from vanllm_commons.schemas.audit import AuditEvent
 
 from src.db.models import AuditEventRow
 

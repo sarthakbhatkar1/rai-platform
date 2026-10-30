@@ -21,7 +21,7 @@ class GuardrailSettings(BaseSettings):
         extra="ignore",
     )
 
-    service_name: str = Field(default="arbiter-guardrail")
+    service_name: str = Field(default="vanllm-guardrail")
     host: str = Field(default="0.0.0.0")
     http_port: int = Field(default=8001)
     grpc_port: int = Field(default=50051)
@@ -39,7 +39,7 @@ class GuardrailSettings(BaseSettings):
 
     # Policy invalidation pub/sub channel prefix.
     policy_invalidation_channel_prefix: str = Field(
-        default="arbiter:policy:invalidated:"
+        default="vanllm:policy:invalidated:"
     )
 
     # Observability.

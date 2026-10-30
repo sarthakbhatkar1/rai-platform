@@ -13,7 +13,7 @@ import asyncio
 import redis.asyncio as redis
 from redis.exceptions import RedisError
 
-from arbiter_commons.logging import get_logger
+from vanllm_commons.logging import get_logger
 
 _log = get_logger(__name__)
 

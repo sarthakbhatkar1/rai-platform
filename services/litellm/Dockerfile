@@ -1,6 +1,6 @@
-# LiteLLM proxy image for Arbiter.
+# LiteLLM proxy image for VanLLM.
 #
-# Builds on the official LiteLLM database image and layers in the Arbiter config
+# Builds on the official LiteLLM database image and layers in the VanLLM config
 # and the custom OTEL logger. The proxy starts from litellm_config.yaml. Secrets
 # are provided at runtime through environment variables, never baked in.
 

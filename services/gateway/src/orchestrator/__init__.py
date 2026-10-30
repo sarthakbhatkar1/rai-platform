@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from arbiter_commons.schemas.policy import ExecutionMode, TenantPolicy
+from vanllm_commons.schemas.policy import ExecutionMode, TenantPolicy
 
 from src.api.schemas import ChatResponse
 from src.orchestrator.assembler import GuardrailGate, LLMInvoker, TurnRequest

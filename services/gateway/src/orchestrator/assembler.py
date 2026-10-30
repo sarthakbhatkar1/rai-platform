@@ -13,17 +13,17 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from uuid import UUID
 
-from arbiter_commons.errors import (
+from vanllm_commons.errors import (
     CircuitOpenError,
     GuardrailError,
     UpstreamUnavailableError,
 )
-from arbiter_commons.logging import get_logger
-from arbiter_commons.schemas.policy import FailMode, TenantPolicy
-from arbiter_commons.schemas.scan import ScannerResult, Verdict
-from arbiter_commons.tracing import SpanAttr, get_tracer
+from vanllm_commons.logging import get_logger
+from vanllm_commons.schemas.policy import FailMode, TenantPolicy
+from vanllm_commons.schemas.scan import ScannerResult, Verdict
+from vanllm_commons.tracing import SpanAttr, get_tracer
 
-from src.api.schemas import ArbiterMeta, ChatResponse
+from src.api.schemas import ChatResponse, VanLLMMeta
 from src.circuit_breaker import CircuitBreaker
 from src.clients.guardrail import GuardrailClient
 from src.clients.litellm import LiteLLMClient
@@ -315,7 +315,7 @@ class ResponseAssembler:
         triggered = list(input_outcome.triggered_rules)
         if output_outcome is not None:
             triggered.extend(output_outcome.triggered_rules)
-        meta = ArbiterMeta(
+        meta = VanLLMMeta(
             turn_id=turn_id,
             blocked=True,
             input_verdict=input_outcome.verdict,
@@ -326,7 +326,7 @@ class ResponseAssembler:
             + (output_outcome.latency_ms if output_outcome else 0),
         )
         return ChatResponse(
-            arbiter=meta,
+            vanllm=meta,
             completion=None,
             message="Request blocked by guardrail policy.",
         )
@@ -364,7 +364,7 @@ class ResponseAssembler:
         triggered = list(input_outcome.triggered_rules) + list(
             output_outcome.triggered_rules
         )
-        meta = ArbiterMeta(
+        meta = VanLLMMeta(
             turn_id=turn_id,
             blocked=False,
             input_verdict=input_outcome.verdict,
@@ -373,7 +373,7 @@ class ResponseAssembler:
             execution_mode=execution_mode,
             scan_latency_ms=input_outcome.latency_ms + output_outcome.latency_ms,
         )
-        return ChatResponse(arbiter=meta, completion=completion, message=None)
+        return ChatResponse(vanllm=meta, completion=completion, message=None)
 
 
 def _with_completion_text(completion: dict, text: str) -> dict:

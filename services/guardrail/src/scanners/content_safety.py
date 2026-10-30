@@ -11,9 +11,9 @@ import asyncio
 import re
 from typing import Any
 
-from arbiter_commons.errors import GuardrailError
-from arbiter_commons.logging import get_logger
-from arbiter_commons.schemas.scan import Verdict
+from vanllm_commons.errors import GuardrailError
+from vanllm_commons.logging import get_logger
+from vanllm_commons.schemas.scan import Verdict
 
 from src.config import GuardrailSettings
 from src.registry.base import BaseScanner

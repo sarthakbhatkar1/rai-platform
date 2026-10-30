@@ -17,9 +17,9 @@ from dataclasses import dataclass
 import redis.asyncio as redis
 from redis.exceptions import RedisError
 
-from arbiter_commons.errors import PolicyNotFoundError, UpstreamUnavailableError
-from arbiter_commons.logging import get_logger
-from arbiter_commons.schemas.policy import TenantPolicy
+from vanllm_commons.errors import PolicyNotFoundError, UpstreamUnavailableError
+from vanllm_commons.logging import get_logger
+from vanllm_commons.schemas.policy import TenantPolicy
 
 from src.clients.management import ManagementClient
 

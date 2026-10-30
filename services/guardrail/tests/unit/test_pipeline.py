@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 
-from arbiter_commons.schemas.scan import Verdict
+from vanllm_commons.schemas.scan import Verdict
 
 from src.cache.result_cache import ResultCache
 from src.config import GuardrailSettings

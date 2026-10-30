@@ -1,4 +1,4 @@
-# Input variables for the Arbiter AKS infrastructure.
+# Input variables for the VanLLM AKS infrastructure.
 
 variable "location" {
   description = "Azure region for all resources."
@@ -9,7 +9,7 @@ variable "location" {
 variable "prefix" {
   description = "Name prefix applied to all resources."
   type        = string
-  default     = "arbiter"
+  default     = "vanllm"
 }
 
 variable "environment" {

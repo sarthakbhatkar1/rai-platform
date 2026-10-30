@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import (
 
 from src.db.models import Base
 
-pytest_plugins = ["arbiter_testing.fixtures"]
+pytest_plugins = ["vanllm_testing.fixtures"]
 
 
 @pytest.fixture

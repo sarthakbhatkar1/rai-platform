@@ -1,11 +1,11 @@
 [project]
-name = "arbiter-management"
+name = "vanllm-management"
 version = "0.1.0"
-description = "Arbiter management control plane: tenants, policies, audit, model registry."
+description = "VanLLM management control plane: tenants, policies, audit, model registry."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "arbiter-commons",
+    "vanllm-commons",
     "fastapi>=0.110",
     "uvicorn[standard]>=0.29",
     "pydantic>=2.6,<3",
@@ -20,7 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "arbiter-testing",
+    "vanllm-testing",
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
     "aiosqlite>=0.20",
@@ -37,8 +37,8 @@ build-backend = "hatchling.build"
 packages = ["src"]
 
 [tool.uv.sources]
-arbiter-commons = { path = "../../packages/arbiter-commons", editable = true }
-arbiter-testing = { path = "../../packages/arbiter-testing", editable = true }
+vanllm-commons = { path = "../../packages/vanllm-commons", editable = true }
+vanllm-testing = { path = "../../packages/vanllm-testing", editable = true }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

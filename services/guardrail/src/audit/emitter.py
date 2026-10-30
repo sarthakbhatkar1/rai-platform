@@ -12,10 +12,10 @@ import hashlib
 
 import httpx
 
-from arbiter_commons.logging import get_logger
-from arbiter_commons.schemas.audit import AuditDirection, AuditEvent
-from arbiter_commons.schemas.scan import BatchScanResponse, Verdict
-from arbiter_commons.tracing import current_trace_id_hex
+from vanllm_commons.logging import get_logger
+from vanllm_commons.schemas.audit import AuditDirection, AuditEvent
+from vanllm_commons.schemas.scan import BatchScanResponse, Verdict
+from vanllm_commons.tracing import current_trace_id_hex
 from uuid import UUID, uuid4
 
 _log = get_logger(__name__)

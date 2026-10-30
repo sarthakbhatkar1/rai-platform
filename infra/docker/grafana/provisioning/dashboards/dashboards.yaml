@@ -3,9 +3,9 @@
 apiVersion: 1
 
 providers:
-  - name: arbiter
+  - name: vanllm
     orgId: 1
-    folder: Arbiter
+    folder: VanLLM
     type: file
     disableDeletion: false
     editable: true

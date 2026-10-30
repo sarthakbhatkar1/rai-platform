@@ -1,11 +1,11 @@
 [project]
-name = "arbiter-guardrail"
+name = "vanllm-guardrail"
 version = "0.1.0"
-description = "Arbiter guardrail service: registry based parallel scanner executor."
+description = "VanLLM guardrail service: registry based parallel scanner executor."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "arbiter-commons",
+    "vanllm-commons",
     "fastapi>=0.110",
     "uvicorn[standard]>=0.29",
     "pydantic>=2.6,<3",
@@ -27,7 +27,7 @@ dependencies = [
 
 [project.optional-dependencies]
 gpu = ["vllm>=0.4"]
-dev = ["arbiter-testing", "pytest>=8.0", "pytest-asyncio>=0.23", "ruff>=0.4", "mypy>=1.9"]
+dev = ["vanllm-testing", "pytest>=8.0", "pytest-asyncio>=0.23", "ruff>=0.4", "mypy>=1.9"]
 
 [build-system]
 requires = ["hatchling"]
@@ -37,8 +37,8 @@ build-backend = "hatchling.build"
 packages = ["src"]
 
 [tool.uv.sources]
-arbiter-commons = { path = "../../packages/arbiter-commons", editable = true }
-arbiter-testing = { path = "../../packages/arbiter-testing", editable = true }
+vanllm-commons = { path = "../../packages/vanllm-commons", editable = true }
+vanllm-testing = { path = "../../packages/vanllm-testing", editable = true }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

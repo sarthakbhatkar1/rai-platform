@@ -1,8 +1,8 @@
-# Arbiter developer Makefile. Targets wrap the common workflows.
+# VanLLM developer Makefile. Targets wrap the common workflows.
 
 COMPOSE := docker-compose -f infra/docker/docker-compose.yml
 SERVICES := gateway guardrail management
-CHARTS := infra/helm/arbiter infra/helm/observability
+CHARTS := infra/helm/vanllm infra/helm/observability
 
 .PHONY: dev test lint build seed benchmark proto down clean help
 
@@ -32,7 +32,7 @@ lint: ## Run ruff and mypy across the workspace
 build: ## Build all service Docker images
 	@for svc in $(SERVICES) litellm; do \
 		echo "== building $$svc =="; \
-		docker build -f services/$$svc/Dockerfile -t arbiter-$$svc:local . || exit 1; \
+		docker build -f services/$$svc/Dockerfile -t vanllm-$$svc:local . || exit 1; \
 	done
 
 seed: ## Seed a sample tenant, policy, and API key

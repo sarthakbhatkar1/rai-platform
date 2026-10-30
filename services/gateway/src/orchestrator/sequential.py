@@ -8,9 +8,9 @@ guarantee: the model never sees content the guardrails would block.
 
 from __future__ import annotations
 
-from arbiter_commons.logging import get_logger
-from arbiter_commons.schemas.policy import TenantPolicy
-from arbiter_commons.schemas.scan import Verdict
+from vanllm_commons.logging import get_logger
+from vanllm_commons.schemas.policy import TenantPolicy
+from vanllm_commons.schemas.scan import Verdict
 
 from src.api.schemas import ChatResponse
 from src.orchestrator.assembler import (

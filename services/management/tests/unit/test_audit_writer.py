@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-from arbiter_testing.factories import AuditEventFactory
+from vanllm_testing.factories import AuditEventFactory
 
 from src.services.audit_writer import AuditWriter
 

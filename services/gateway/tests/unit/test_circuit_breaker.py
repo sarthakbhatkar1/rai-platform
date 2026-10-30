@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-from arbiter_commons.errors import CircuitOpenError
+from vanllm_commons.errors import CircuitOpenError
 from src.circuit_breaker import CircuitBreaker, CircuitState
 
 

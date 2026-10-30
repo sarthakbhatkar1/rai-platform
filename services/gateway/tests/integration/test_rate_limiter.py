@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from arbiter_commons.errors import RateLimitError
+from vanllm_commons.errors import RateLimitError
 from src.rate_limiter import RateLimiter
 
 

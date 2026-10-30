@@ -8,8 +8,8 @@ rate limits, resolves the tenant policy, selects an execution mode, and runs it.
 
 from __future__ import annotations
 
-from arbiter_commons.logging import get_logger
-from arbiter_commons.schemas.policy import ExecutionMode, TenantPolicy
+from vanllm_commons.logging import get_logger
+from vanllm_commons.schemas.policy import ExecutionMode, TenantPolicy
 
 from src.api.schemas import ChatResponse
 from src.circuit_breaker import CircuitBreaker

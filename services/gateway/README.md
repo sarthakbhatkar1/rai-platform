@@ -1,4 +1,4 @@
-# arbiter-gateway
+# vanllm-gateway
 
 The only external entrypoint. Authenticates requests, resolves tenant policy,
 orchestrates parallel, sequential, or conditional call flows, owns the circuit

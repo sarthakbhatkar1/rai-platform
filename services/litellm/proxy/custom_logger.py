@@ -20,7 +20,7 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
-_SERVICE_NAME = "arbiter-litellm"
+_SERVICE_NAME = "vanllm-litellm"
 _OTLP_ENDPOINT = os.environ.get("LITELLM_OTLP_ENDPOINT", "http://jaeger:4317")
 
 

@@ -14,8 +14,8 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import TypeVar
 
-from arbiter_commons.errors import CircuitOpenError
-from arbiter_commons.logging import get_logger
+from vanllm_commons.errors import CircuitOpenError
+from vanllm_commons.logging import get_logger
 
 _log = get_logger(__name__)
 

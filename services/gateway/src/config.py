@@ -21,7 +21,7 @@ class GatewaySettings(BaseSettings):
         extra="ignore",
     )
 
-    service_name: str = Field(default="arbiter-gateway")
+    service_name: str = Field(default="vanllm-gateway")
     host: str = Field(default="0.0.0.0")
     http_port: int = Field(default=8000)
     log_level: str = Field(default="INFO")
@@ -50,7 +50,7 @@ class GatewaySettings(BaseSettings):
     # Policy cache.
     policy_cache_ttl_seconds: int = Field(default=60)
     policy_invalidation_channel_prefix: str = Field(
-        default="arbiter:policy:invalidated:"
+        default="vanllm:policy:invalidated:"
     )
 
     # Observability.
@@ -59,7 +59,7 @@ class GatewaySettings(BaseSettings):
 
     # Authentication. The gateway hashes presented API keys and checks them
     # against the management service. The pepper is mixed into the hash.
-    api_key_header: str = Field(default="x-arbiter-key")
+    api_key_header: str = Field(default="x-vanllm-key")
     api_key_pepper: str = Field(default="")
 
 

@@ -1,4 +1,4 @@
-# arbiter-litellm
+# vanllm-litellm
 
 LiteLLM proxy for model routing, provider fallbacks, and load balancing. This is
 a dumb proxy: no tenant awareness, no guardrail logic. All behavior is driven by

@@ -6,16 +6,16 @@ from uuid import uuid4
 
 import pytest
 
-from arbiter_commons.errors import GuardrailError
-from arbiter_commons.schemas.policy import (
+from vanllm_commons.errors import GuardrailError
+from vanllm_commons.schemas.policy import (
     ExecutionMode,
     ExecutionStage,
     FailMode,
     GuardrailConfig,
 )
-from arbiter_commons.schemas.scan import Verdict
-from arbiter_testing.factories import TenantPolicyFactory
-from arbiter_testing.mocks import MockGuardrailClient, MockLiteLLMClient
+from vanllm_commons.schemas.scan import Verdict
+from vanllm_testing.factories import TenantPolicyFactory
+from vanllm_testing.mocks import MockGuardrailClient, MockLiteLLMClient
 
 from src.circuit_breaker import CircuitBreaker
 from src.orchestrator import build_orchestrator
@@ -79,7 +79,7 @@ async def test_clean_request_succeeds(mode: ExecutionMode) -> None:
         )
     orch = build_orchestrator(mode, _gate(), _invoker())
     response = await orch.execute(_turn(), policy)
-    assert response.arbiter.blocked is False
+    assert response.vanllm.blocked is False
     assert response.completion is not None
 
 
@@ -90,15 +90,15 @@ async def test_block_on_input_cancels_llm() -> None:
     gate = _gate(verdicts={"jailbreak-promptguard-v2": Verdict.BLOCK})
     orch = build_orchestrator(ExecutionMode.PARALLEL, gate, _invoker())
     response = await orch.execute(_turn(), policy)
-    assert response.arbiter.blocked is True
+    assert response.vanllm.blocked is True
     assert response.completion is None
-    assert response.arbiter.input_verdict is Verdict.BLOCK
+    assert response.vanllm.input_verdict is Verdict.BLOCK
 
 
 async def test_fail_closed_blocks_when_guardrail_down() -> None:
     """With fail closed, an unavailable guardrail blocks the request."""
 
-    from arbiter_commons.errors import UpstreamUnavailableError
+    from vanllm_commons.errors import UpstreamUnavailableError
 
     class _DownClient:
         async def scan_batch(self, **kwargs):
@@ -108,7 +108,7 @@ async def test_fail_closed_blocks_when_guardrail_down() -> None:
     policy = TenantPolicyFactory.build(execution_mode=ExecutionMode.SEQUENTIAL)
     orch = build_orchestrator(ExecutionMode.SEQUENTIAL, gate, _invoker())
     response = await orch.execute(_turn(), policy)
-    assert response.arbiter.blocked is True
+    assert response.vanllm.blocked is True
 
 
 def _policy_with_pii_entities(mode: ExecutionMode):
@@ -175,8 +175,8 @@ async def test_output_redaction_is_applied_to_the_completion(mode: ExecutionMode
         )
     response = await build_orchestrator(mode, gate, invoker).execute(_turn(), policy)
 
-    assert response.arbiter.blocked is False
-    assert response.arbiter.output_verdict is Verdict.REDACT
+    assert response.vanllm.blocked is False
+    assert response.vanllm.output_verdict is Verdict.REDACT
     text = response.completion["choices"][0]["message"]["content"]
     assert text == "my SSN is [REDACTED]"
 
@@ -196,8 +196,8 @@ async def test_guardrail_rpc_error_follows_fail_mode() -> None:
     response = await build_orchestrator(ExecutionMode.SEQUENTIAL, gate, _invoker()).execute(
         _turn(), policy
     )
-    assert response.arbiter.blocked is True
-    assert "GUARDRAIL_UNAVAILABLE_FAIL_CLOSED" in response.arbiter.triggered_rules
+    assert response.vanllm.blocked is True
+    assert "GUARDRAIL_UNAVAILABLE_FAIL_CLOSED" in response.vanllm.triggered_rules
 
 
 async def test_conditional_skips_guardrails_disabled_in_policy() -> None:

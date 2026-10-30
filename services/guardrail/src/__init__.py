@@ -1,1 +1,1 @@
-"""Arbiter guardrail service source package."""
+"""VanLLM guardrail service source package."""

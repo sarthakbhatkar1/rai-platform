@@ -1,4 +1,4 @@
-# Provider configuration for the Arbiter AKS deployment.
+# Provider configuration for the VanLLM AKS deployment.
 # Backend state should be configured per environment, for example an Azure
 # Storage Account. It is intentionally left as a partial config here so that
 # init can supply it: terraform init -backend-config=backend.hcl

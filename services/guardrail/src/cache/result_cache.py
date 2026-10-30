@@ -21,8 +21,8 @@ from typing import Any
 import redis.asyncio as redis
 from redis.exceptions import RedisError
 
-from arbiter_commons.logging import get_logger
-from arbiter_commons.schemas.scan import ScannerResult
+from vanllm_commons.logging import get_logger
+from vanllm_commons.schemas.scan import ScannerResult
 
 _log = get_logger(__name__)
 
@@ -30,7 +30,7 @@ _log = get_logger(__name__)
 # never read back under a new meaning.
 _KEY_VERSION = "v2"
 _KEY_TEMPLATE = (
-    "arbiter:scan:" + _KEY_VERSION + ":{tenant_id}:{guardrail_id}:{direction}"
+    "vanllm:scan:" + _KEY_VERSION + ":{tenant_id}:{guardrail_id}:{direction}"
     ":{params_hash}:{content_hash}"
 )
 

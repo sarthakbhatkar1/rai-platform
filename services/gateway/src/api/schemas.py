@@ -1,8 +1,8 @@
 """Request and response schemas for the gateway external API.
 
-The request shape is OpenAI compatible with Arbiter specific envelope fields. The
+The request shape is OpenAI compatible with VanLLM specific envelope fields. The
 response wraps either a model completion or a guardrail block decision, always
-including an arbiter metadata block describing what the guardrails did.
+including an vanllm metadata block describing what the guardrails did.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from arbiter_commons.schemas.scan import Verdict
+from vanllm_commons.schemas.scan import Verdict
 
 
 class Message(BaseModel):
@@ -58,7 +58,7 @@ class CompleteRequest(BaseModel):
     )
 
 
-class ArbiterMeta(BaseModel):
+class VanLLMMeta(BaseModel):
     """Guardrail metadata attached to every gateway response."""
 
     model_config = ConfigDict(extra="forbid")
@@ -81,7 +81,7 @@ class ChatResponse(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    arbiter: ArbiterMeta = Field(..., description="Guardrail decision metadata.")
+    vanllm: VanLLMMeta = Field(..., description="Guardrail decision metadata.")
     completion: dict[str, Any] | None = Field(
         default=None,
         description="OpenAI shaped completion, null when the request was blocked.",

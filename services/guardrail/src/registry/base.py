@@ -12,7 +12,7 @@ import abc
 import time
 from typing import Any
 
-from arbiter_commons.schemas.scan import ScannerResult, Verdict
+from vanllm_commons.schemas.scan import ScannerResult, Verdict
 
 
 class BaseScanner(abc.ABC):

@@ -1,24 +1,24 @@
-# Full local Arbiter stack. Bring it up with: make dev (docker-compose up --build)
+# Full local VanLLM stack. Bring it up with: make dev (docker-compose up --build)
 #
 # Build context is the repo root so Dockerfiles can copy the shared packages and
 # proto. Services start in dependency order using healthchecks and
 # depends_on.condition: service_healthy.
 
-name: arbiter
+name: vanllm
 
 services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: ${MANAGEMENT_DB_USER:-arbiter}
-      POSTGRES_PASSWORD: ${MANAGEMENT_DB_PASSWORD:-arbiter}
-      POSTGRES_DB: ${MANAGEMENT_DB_NAME:-arbiter}
+      POSTGRES_USER: ${MANAGEMENT_DB_USER:-vanllm}
+      POSTGRES_PASSWORD: ${MANAGEMENT_DB_PASSWORD:-vanllm}
+      POSTGRES_DB: ${MANAGEMENT_DB_NAME:-vanllm}
     ports:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${MANAGEMENT_DB_USER:-arbiter}"]
+      test: ["CMD-SHELL", "pg_isready -U ${MANAGEMENT_DB_USER:-vanllm}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -89,7 +89,7 @@ services:
       dockerfile: services/litellm/Dockerfile
     environment:
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-local-master}
-      LITELLM_DATABASE_URL: postgresql://${MANAGEMENT_DB_USER:-arbiter}:${MANAGEMENT_DB_PASSWORD:-arbiter}@postgres:5432/${MANAGEMENT_DB_NAME:-arbiter}
+      LITELLM_DATABASE_URL: postgresql://${MANAGEMENT_DB_USER:-vanllm}:${MANAGEMENT_DB_PASSWORD:-vanllm}@postgres:5432/${MANAGEMENT_DB_NAME:-vanllm}
       LITELLM_OTLP_ENDPOINT: http://jaeger:4317
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
@@ -115,12 +115,12 @@ services:
       context: ../..
       dockerfile: services/management/Dockerfile
     environment:
-      MANAGEMENT_DATABASE_URL: postgresql+asyncpg://${MANAGEMENT_DB_USER:-arbiter}:${MANAGEMENT_DB_PASSWORD:-arbiter}@postgres:5432/${MANAGEMENT_DB_NAME:-arbiter}
+      MANAGEMENT_DATABASE_URL: postgresql+asyncpg://${MANAGEMENT_DB_USER:-vanllm}:${MANAGEMENT_DB_PASSWORD:-vanllm}@postgres:5432/${MANAGEMENT_DB_NAME:-vanllm}
       MANAGEMENT_REDIS_URL: redis://redis:6379/0
       MANAGEMENT_OTLP_ENDPOINT: http://jaeger:4317
-      MANAGEMENT_API_KEY_PEPPER: ${ARBITER_API_KEY_PEPPER:-local-pepper}
-      MANAGEMENT_ADMIN_TOKEN: ${ARBITER_ADMIN_TOKEN:-local-admin-token}
-      MANAGEMENT_SERVICE_TOKEN: ${ARBITER_SERVICE_TOKEN:-local-service-token}
+      MANAGEMENT_API_KEY_PEPPER: ${VANLLM_API_KEY_PEPPER:-local-pepper}
+      MANAGEMENT_ADMIN_TOKEN: ${VANLLM_ADMIN_TOKEN:-local-admin-token}
+      MANAGEMENT_SERVICE_TOKEN: ${VANLLM_SERVICE_TOKEN:-local-service-token}
     ports:
       - "8003:8003"
     depends_on:
@@ -141,7 +141,7 @@ services:
     environment:
       GUARDRAIL_REDIS_URL: redis://redis:6379/0
       GUARDRAIL_MANAGEMENT_BASE_URL: http://management:8003
-      GUARDRAIL_MANAGEMENT_SERVICE_TOKEN: ${ARBITER_SERVICE_TOKEN:-local-service-token}
+      GUARDRAIL_MANAGEMENT_SERVICE_TOKEN: ${VANLLM_SERVICE_TOKEN:-local-service-token}
       GUARDRAIL_OTLP_ENDPOINT: http://jaeger:4317
       GUARDRAIL_STUB_MODELS: ${GUARDRAIL_STUB_MODELS:-true}
     ports:
@@ -166,10 +166,10 @@ services:
       GATEWAY_GUARDRAIL_GRPC_TARGET: guardrail:50051
       GATEWAY_LITELLM_BASE_URL: http://litellm:8002
       GATEWAY_MANAGEMENT_BASE_URL: http://management:8003
-      GATEWAY_MANAGEMENT_SERVICE_TOKEN: ${ARBITER_SERVICE_TOKEN:-local-service-token}
+      GATEWAY_MANAGEMENT_SERVICE_TOKEN: ${VANLLM_SERVICE_TOKEN:-local-service-token}
       GATEWAY_REDIS_URL: redis://redis:6379/0
       GATEWAY_OTLP_ENDPOINT: http://jaeger:4317
-      GATEWAY_API_KEY_PEPPER: ${ARBITER_API_KEY_PEPPER:-local-pepper}
+      GATEWAY_API_KEY_PEPPER: ${VANLLM_API_KEY_PEPPER:-local-pepper}
     ports:
       - "8000:8000"
     depends_on:

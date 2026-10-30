@@ -1,7 +1,7 @@
 """gRPC client for the guardrail service hot path.
 
 Wraps the generated stub and translates between proto messages and the shared
-arbiter_commons scan schemas so the orchestrators work with rich Python types.
+vanllm_commons scan schemas so the orchestrators work with rich Python types.
 Every call is bounded by a deadline.
 """
 
@@ -12,9 +12,9 @@ from uuid import UUID
 
 import grpc
 
-from arbiter_commons.errors import GuardrailError, UpstreamUnavailableError
-from arbiter_commons.logging import get_logger
-from arbiter_commons.schemas.scan import (
+from vanllm_commons.errors import GuardrailError, UpstreamUnavailableError
+from vanllm_commons.logging import get_logger
+from vanllm_commons.schemas.scan import (
     BatchScanResponse,
     ScannerResult,
     Verdict,

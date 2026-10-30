@@ -1,7 +1,7 @@
 """HTTP request and response schemas for the guardrail REST API.
 
 The REST API is a fallback and testing surface. The hot path is gRPC. These
-models reuse the shared scan contracts from arbiter_commons where possible and
+models reuse the shared scan contracts from vanllm_commons where possible and
 add only request envelope fields specific to the REST transport.
 """
 
@@ -12,7 +12,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from arbiter_commons.schemas.scan import (
+from vanllm_commons.schemas.scan import (
     BatchScanResponse,
     ScanDirection,
     ScanResult,

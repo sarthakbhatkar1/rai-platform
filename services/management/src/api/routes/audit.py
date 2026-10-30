@@ -9,10 +9,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from arbiter_commons.schemas.audit import AuditEvent
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from vanllm_commons.schemas.audit import AuditEvent
 
 from src.api.auth import ADMIN, SERVICE
 from src.api.schemas import AuditEventResponse

@@ -14,14 +14,14 @@ import time
 from typing import Any
 from uuid import UUID
 
-from arbiter_commons.errors import GuardrailError
-from arbiter_commons.logging import get_logger
-from arbiter_commons.schemas.scan import (
+from vanllm_commons.errors import GuardrailError
+from vanllm_commons.logging import get_logger
+from vanllm_commons.schemas.scan import (
     BatchScanResponse,
     ScannerResult,
     Verdict,
 )
-from arbiter_commons.tracing import SpanAttr, get_tracer
+from vanllm_commons.tracing import SpanAttr, get_tracer
 
 from src.cache.result_cache import ResultCache
 from src.engine.decision import aggregate_verdict

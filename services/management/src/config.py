@@ -21,15 +21,15 @@ class ManagementSettings(BaseSettings):
         extra="ignore",
     )
 
-    service_name: str = Field(default="arbiter-management")
+    service_name: str = Field(default="vanllm-management")
     host: str = Field(default="0.0.0.0")
     http_port: int = Field(default=8003)
     log_level: str = Field(default="INFO")
 
     # Postgres via asyncpg. Example:
-    # postgresql+asyncpg://arbiter:secret@postgres:5432/arbiter
+    # postgresql+asyncpg://vanllm:secret@postgres:5432/vanllm
     database_url: str = Field(
-        default="postgresql+asyncpg://arbiter:arbiter@postgres:5432/arbiter"
+        default="postgresql+asyncpg://vanllm:vanllm@postgres:5432/vanllm"
     )
     db_pool_size: int = Field(default=10)
     db_max_overflow: int = Field(default=20)
@@ -37,7 +37,7 @@ class ManagementSettings(BaseSettings):
     # Redis pub/sub for policy invalidation.
     redis_url: str = Field(default="redis://redis:6379/0")
     policy_invalidation_channel_prefix: str = Field(
-        default="arbiter:policy:invalidated:"
+        default="vanllm:policy:invalidated:"
     )
 
     # Audit writer batching.
@@ -49,7 +49,7 @@ class ManagementSettings(BaseSettings):
     api_key_pepper: str = Field(default="")
 
     # Bearer tokens protecting this API. The admin token grants every route. The
-    # service token grants only the routes other Arbiter services call: API key
+    # service token grants only the routes other VanLLM services call: API key
     # verification, active policy fetch, and audit ingest. Both are required;
     # the service refuses to start without them.
     admin_token: str = Field(default="")

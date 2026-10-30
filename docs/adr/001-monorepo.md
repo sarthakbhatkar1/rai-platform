@@ -6,7 +6,7 @@ Accepted
 
 ## Context
 
-Arbiter is four deployable services and two shared packages that move together.
+VanLLM is four deployable services and two shared packages that move together.
 The shared wire contracts (scan requests, policies, audit events) must stay in
 lockstep across producers and consumers. We considered a polyrepo where each
 service and package has its own repository.
@@ -14,7 +14,7 @@ service and package has its own repository.
 ## Decision
 
 Use a single monorepo. Shared schemas, observability setup, and test helpers live
-in path dependency packages (arbiter-commons, arbiter-testing) consumed by every
+in path dependency packages (vanllm-commons, vanllm-testing) consumed by every
 service. CI only runs the tests and builds for services whose files changed.
 
 ## Consequences

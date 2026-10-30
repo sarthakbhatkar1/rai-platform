@@ -13,8 +13,8 @@ from uuid import UUID
 
 import grpc
 
-from arbiter_commons.logging import get_logger
-from arbiter_commons.schemas.scan import Verdict
+from vanllm_commons.logging import get_logger
+from vanllm_commons.schemas.scan import Verdict
 
 from src.audit.emitter import AuditEmitter
 from src.engine.pipeline import ScanPipeline

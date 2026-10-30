@@ -1,7 +1,7 @@
 {
-  "uid": "arbiter-gateway",
-  "title": "Arbiter Gateway",
-  "tags": ["arbiter", "gateway"],
+  "uid": "vanllm-gateway",
+  "title": "VanLLM Gateway",
+  "tags": ["vanllm", "gateway"],
   "timezone": "browser",
   "schemaVersion": 39,
   "version": 1,
@@ -48,7 +48,7 @@
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
       "datasource": "Prometheus",
       "targets": [
-        { "expr": "sum(rate(arbiter_verdict_total{job=\"gateway\",verdict=\"BLOCK\"}[5m])) by (tenant_id)", "legendFormat": "{{tenant_id}}" }
+        { "expr": "sum(rate(vanllm_verdict_total{job=\"gateway\",verdict=\"BLOCK\"}[5m])) by (tenant_id)", "legendFormat": "{{tenant_id}}" }
       ]
     },
     {

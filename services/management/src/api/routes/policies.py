@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from arbiter_commons.schemas.policy import TenantPolicy
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
+from vanllm_commons.schemas.policy import TenantPolicy
 
 from src.api.auth import ADMIN, SERVICE
 from src.api.schemas import (

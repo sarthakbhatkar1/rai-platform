@@ -1,1 +1,1 @@
-"""Arbiter gateway service source package."""
+"""VanLLM gateway service source package."""

@@ -1,14 +1,14 @@
 # Runbook: Incident response
 
-How to respond when each Arbiter component degrades or fails. For every incident,
+How to respond when each VanLLM component degrades or fails. For every incident,
 first check the Grafana dashboards and the Jaeger traces for the affected turn.
 
 ## Gateway is down or returning 5xx
 
 Symptoms: clients receive 502/503; gateway error rate panel spikes.
 
-1. Check pod health: `kubectl -n arbiter get pods -l app.kubernetes.io/name=gateway`.
-2. If pods are crash looping, inspect logs: `kubectl -n arbiter logs deploy/arbiter-gateway`.
+1. Check pod health: `kubectl -n vanllm get pods -l app.kubernetes.io/name=gateway`.
+2. If pods are crash looping, inspect logs: `kubectl -n vanllm logs deploy/vanllm-gateway`.
    Look for failed startup probe (Redis unreachable) in the JSON logs.
 3. If Redis is the cause, see the Redis section below. The gateway fails open on
    the rate limiter but requires Redis for policy invalidation subscription.
@@ -21,7 +21,7 @@ for guardrail is open.
 
 1. Behavior depends on tenant policy fail_mode. Fail closed tenants are being
    blocked; fail open tenants are passing unscanned. Confirm which in the policy.
-2. Check guardrail startup: `kubectl -n arbiter get pods -l app.kubernetes.io/name=guardrail`.
+2. Check guardrail startup: `kubectl -n vanllm get pods -l app.kubernetes.io/name=guardrail`.
    A pod stuck not ready usually means models are still loading; the startup
    probe holds traffic until load completes.
 3. If model loading fails, check logs for model_load_failed. As an emergency
@@ -41,7 +41,7 @@ Symptoms: gateway returns 503 with Retry-After; litellm provider error rate high
 3. If pods are being OOM killed (memory at the 512Mi limit), this is expected
    recycling under the max_requests_before_restart mitigation; confirm restarts
    are not continuous. If continuous, lower traffic or raise replicas.
-4. Verify provider credentials in the arbiter-secrets Secret have not expired.
+4. Verify provider credentials in the vanllm-secrets Secret have not expired.
 
 ## Management service slow or down
 

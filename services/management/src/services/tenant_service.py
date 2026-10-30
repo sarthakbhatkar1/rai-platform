@@ -15,15 +15,15 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from arbiter_commons.errors import ArbiterError
-from arbiter_commons.logging import get_logger
+from vanllm_commons.errors import VanLLMError
+from vanllm_commons.logging import get_logger
 
 from src.db.models import ApiKey, Tenant, TenantStatus
 
 _log = get_logger(__name__)
 
 
-class TenantNotFoundError(ArbiterError):
+class TenantNotFoundError(VanLLMError):
     """Raised when a tenant does not exist."""
 
     code = "tenant_not_found"
@@ -59,12 +59,12 @@ class TenantService:
             The created tenant row.
 
         Raises:
-            ArbiterError: If the tenant id already exists.
+            VanLLMError: If the tenant id already exists.
         """
 
         existing = await self._session.get(Tenant, tenant_id)
         if existing is not None:
-            raise ArbiterError(
+            raise VanLLMError(
                 f"tenant {tenant_id} already exists", code="tenant_exists"
             )
         tenant = Tenant(id=tenant_id, name=name, status=TenantStatus.ACTIVE)
@@ -120,7 +120,7 @@ class TenantService:
         """
 
         await self.get_tenant(tenant_id)
-        raw_key = f"arb_{secrets.token_urlsafe(32)}"
+        raw_key = f"van_{secrets.token_urlsafe(32)}"
         key = ApiKey(
             id=uuid.uuid4(),
             tenant_id=tenant_id,
@@ -139,12 +139,12 @@ class TenantService:
             key_id: The key to revoke.
 
         Raises:
-            ArbiterError: If the key does not exist for the tenant.
+            VanLLMError: If the key does not exist for the tenant.
         """
 
         key = await self._session.get(ApiKey, key_id)
         if key is None or key.tenant_id != tenant_id:
-            raise ArbiterError("api key not found", code="api_key_not_found")
+            raise VanLLMError("api key not found", code="api_key_not_found")
         key.revoked_at = datetime.now(timezone.utc)
         await self._session.flush()
         _log.info("api_key_revoked", tenant_id=tenant_id, key_id=str(key_id))

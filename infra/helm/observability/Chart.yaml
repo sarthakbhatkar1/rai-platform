@@ -1,6 +1,6 @@
 apiVersion: v2
 name: observability
-description: Grafana, Prometheus, Loki, and Jaeger stack with Arbiter dashboards.
+description: Grafana, Prometheus, Loki, and Jaeger stack with VanLLM dashboards.
 type: application
 version: 0.1.0
 appVersion: "0.1.0"

@@ -9,8 +9,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
-from arbiter_commons.health import HealthStatus
-from arbiter_commons.schemas.scan import BatchScanResponse, ScanResult
+from vanllm_commons.health import HealthStatus
+from vanllm_commons.schemas.scan import BatchScanResponse, ScanResult
 
 from src.api.schemas import (
     BatchScanHTTPRequest,

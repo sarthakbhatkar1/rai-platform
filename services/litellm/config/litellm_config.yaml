@@ -1,4 +1,4 @@
-# LiteLLM proxy configuration for Arbiter.
+# LiteLLM proxy configuration for VanLLM.
 #
 # This service is a dumb proxy. It has no tenant awareness and no guardrail logic.
 # It routes model requests, applies provider fallbacks, load balances across

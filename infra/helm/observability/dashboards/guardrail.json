@@ -1,7 +1,7 @@
 {
-  "uid": "arbiter-guardrail",
-  "title": "Arbiter Guardrail",
-  "tags": ["arbiter", "guardrail"],
+  "uid": "vanllm-guardrail",
+  "title": "VanLLM Guardrail",
+  "tags": ["vanllm", "guardrail"],
   "timezone": "browser",
   "schemaVersion": 39,
   "version": 1,
@@ -15,7 +15,7 @@
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
       "datasource": "Prometheus",
       "targets": [
-        { "expr": "sum(rate(arbiter_scanner_runs_total{job=\"guardrail\"}[5m])) by (guardrail_id)", "legendFormat": "{{guardrail_id}}" }
+        { "expr": "sum(rate(vanllm_scanner_runs_total{job=\"guardrail\"}[5m])) by (guardrail_id)", "legendFormat": "{{guardrail_id}}" }
       ]
     },
     {
@@ -25,7 +25,7 @@
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
       "datasource": "Prometheus",
       "targets": [
-        { "expr": "histogram_quantile(0.99, sum(rate(arbiter_scanner_latency_seconds_bucket{job=\"guardrail\"}[5m])) by (le, guardrail_id))", "legendFormat": "{{guardrail_id}}" }
+        { "expr": "histogram_quantile(0.99, sum(rate(vanllm_scanner_latency_seconds_bucket{job=\"guardrail\"}[5m])) by (le, guardrail_id))", "legendFormat": "{{guardrail_id}}" }
       ]
     },
     {
@@ -35,7 +35,7 @@
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
       "datasource": "Prometheus",
       "targets": [
-        { "expr": "sum(rate(arbiter_scan_cache_hits_total{job=\"guardrail\"}[5m])) / sum(rate(arbiter_scan_requests_total{job=\"guardrail\"}[5m]))", "legendFormat": "hit ratio" }
+        { "expr": "sum(rate(vanllm_scan_cache_hits_total{job=\"guardrail\"}[5m])) / sum(rate(vanllm_scan_requests_total{job=\"guardrail\"}[5m]))", "legendFormat": "hit ratio" }
       ]
     },
     {
@@ -45,7 +45,7 @@
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
       "datasource": "Prometheus",
       "targets": [
-        { "expr": "sum(rate(arbiter_verdict_total{job=\"guardrail\"}[5m])) by (verdict)", "legendFormat": "{{verdict}}" }
+        { "expr": "sum(rate(vanllm_verdict_total{job=\"guardrail\"}[5m])) by (verdict)", "legendFormat": "{{verdict}}" }
       ]
     }
   ]

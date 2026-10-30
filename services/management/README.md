@@ -1,6 +1,6 @@
-# arbiter-management
+# vanllm-management
 
-Control plane for Arbiter. Handles tenant onboarding, API key provisioning,
+Control plane for VanLLM. Handles tenant onboarding, API key provisioning,
 immutable versioned policy CRUD, guardrail configuration, the model registry, and
 audit log storage and query. Publishes policy invalidation events to Redis and
 runs a background worker that batches audit events into Postgres.

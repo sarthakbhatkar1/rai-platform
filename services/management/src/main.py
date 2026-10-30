@@ -17,16 +17,16 @@ from fastapi.responses import JSONResponse
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from sqlalchemy import text
 
-from arbiter_commons.errors import ArbiterError, PolicyNotFoundError
-from arbiter_commons.health import (
+from vanllm_commons.errors import VanLLMError, PolicyNotFoundError
+from vanllm_commons.health import (
     HealthRegistry,
     LivenessCheck,
     ReadinessCheck,
     StartupCheck,
 )
-from arbiter_commons.logging import configure_logging, get_logger
+from vanllm_commons.logging import configure_logging, get_logger
 
-from arbiter_commons.tracing import setup_tracer
+from vanllm_commons.tracing import setup_tracer
 
 from src.api.routes import audit, guardrails, health, models, policies, tenants
 from src.config import ManagementSettings, get_settings
@@ -113,7 +113,7 @@ def _build_app(settings: ManagementSettings) -> FastAPI:
             await redis_client.aclose()
             await dispose_engine()
 
-    app = FastAPI(title="Arbiter Management", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="VanLLM Management", version="0.1.0", lifespan=lifespan)
 
     for module in (tenants, policies, guardrails, models, audit, health):
         app.include_router(module.router)
@@ -138,8 +138,8 @@ def _register_error_handlers(app: FastAPI) -> None:
             status_code=404, content={"error": exc.code, "message": exc.message}
         )
 
-    @app.exception_handler(ArbiterError)
-    async def _arbiter_error(_req: Request, exc: ArbiterError) -> JSONResponse:
+    @app.exception_handler(VanLLMError)
+    async def _vanllm_error(_req: Request, exc: VanLLMError) -> JSONResponse:
         status = 409 if exc.code in {"tenant_exists", "duplicate_guardrail"} else 400
         return JSONResponse(
             status_code=status, content={"error": exc.code, "message": exc.message}

@@ -1,4 +1,4 @@
-# arbiter-guardrail
+# vanllm-guardrail
 
 Registry based scanner executor. Receives batch scan requests with guardrail ids
 and content, resolves ids to scanner implementations, runs all scanners

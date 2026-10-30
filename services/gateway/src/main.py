@@ -15,9 +15,9 @@ import uvicorn
 from fastapi import FastAPI
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
-from arbiter_commons.health import HealthRegistry, LivenessCheck, ReadinessCheck
-from arbiter_commons.logging import configure_logging, get_logger
-from arbiter_commons.tracing import setup_tracer
+from vanllm_commons.health import HealthRegistry, LivenessCheck, ReadinessCheck
+from vanllm_commons.logging import configure_logging, get_logger
+from vanllm_commons.tracing import setup_tracer
 
 from src.api.middleware import AuthMiddleware, ErrorTranslationMiddleware
 from src.api.routes import router
@@ -121,7 +121,7 @@ def _build_app(settings: GatewaySettings) -> FastAPI:
             await management_client.close()
             await redis_client.aclose()
 
-    app = FastAPI(title="Arbiter Gateway", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="VanLLM Gateway", version="0.1.0", lifespan=lifespan)
     app.add_middleware(ErrorTranslationMiddleware)
     app.add_middleware(
         AuthMiddleware,
