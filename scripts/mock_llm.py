@@ -1,0 +1,114 @@
+"""Minimal OpenAI compatible chat completions server for local runs and tests.
+
+Lets the full VanLLM stack run end to end without any provider API key. Point
+the gateway at it instead of LiteLLM:
+
+    python scripts/mock_llm.py --port 8002
+    GATEWAY_LITELLM_BASE_URL=http://localhost:8002
+
+It echoes the latest user message, so callers can see exactly what reached the
+model (for example, whether input redaction applied). If the message contains
+LEAK_SSN, the reply includes a fake US SSN, to exercise output scanning.
+
+Standard library only, so it runs wherever Python does.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+# A syntactically valid but fake SSN (the 000 area number is never issued).
+_FAKE_SSN = "000-12-3456"
+_LEAK_TRIGGER = "LEAK_SSN"
+
+
+def build_completion(request: dict[str, Any]) -> dict[str, Any]:
+    """Return an OpenAI shaped chat completion echoing the latest user message.
+
+    Args:
+        request: The parsed chat completions request body.
+
+    Returns:
+        A chat completion response body.
+    """
+
+    messages = request.get("messages") or []
+    user_text = next(
+        (m.get("content", "") for m in reversed(messages) if m.get("role") == "user"), ""
+    )
+    reply = f"echo: {user_text}"
+    if _LEAK_TRIGGER in user_text:
+        reply += f" The SSN on file is {_FAKE_SSN}."
+    return {
+        "id": f"chatcmpl-{uuid.uuid4().hex}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": request.get("model", "mock"),
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": reply},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+    }
+
+
+class _Handler(BaseHTTPRequestHandler):
+    """Serves POST /v1/chat/completions and GET /health."""
+
+    def do_GET(self) -> None:
+        if self.path == "/health":
+            self._send(200, {"status": "ok"})
+        else:
+            self._send(404, {"error": "not found"})
+
+    def do_POST(self) -> None:
+        if self.path != "/v1/chat/completions":
+            self._send(404, {"error": "not found"})
+            return
+        length = int(self.headers.get("content-length", "0"))
+        try:
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except json.JSONDecodeError:
+            self._send(400, {"error": "invalid JSON"})
+            return
+        self._send(200, build_completion(body))
+
+    def _send(self, status: int, payload: dict[str, Any]) -> None:
+        data = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        """Keep request logging quiet."""
+
+
+def main() -> None:
+    """Parse arguments and serve until interrupted."""
+
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8002)
+    args = parser.parse_args()
+    server = ThreadingHTTPServer((args.host, args.port), _Handler)
+    print(f"mock LLM listening on http://{args.host}:{args.port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

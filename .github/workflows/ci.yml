@@ -130,6 +130,29 @@ jobs:
         run: |
           docker build -f services/${{ matrix.service }}/Dockerfile -t vanllm-${{ matrix.service }}:ci .
 
+  # Runs the real docker compose stack (images, migrations, Redis, Postgres,
+  # gRPC between services) and drives it end to end with scripts/smoke_test.py.
+  # A mock model replaces LiteLLM, so no provider keys are needed.
+  smoke:
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE: docker compose -f infra/docker/docker-compose.yml -f infra/docker/docker-compose.smoke.yml
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+      - name: Start the stack
+        run: $COMPOSE up --build --detach --wait --wait-timeout 900 gateway
+      - name: Run the smoke test
+        run: uv run --no-project --with httpx python scripts/smoke_test.py --mock-llm
+      - name: Service logs
+        if: failure()
+        run: $COMPOSE logs --no-color
+      - name: Stop the stack
+        if: always()
+        run: $COMPOSE down --volumes
+
   helm:
     runs-on: ubuntu-latest
     steps:

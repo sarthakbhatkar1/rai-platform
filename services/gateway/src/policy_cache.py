@@ -26,6 +26,10 @@ from src.clients.management import ManagementClient
 
 _log = get_logger(__name__)
 
+# Backoff for resubscribing after Redis drops the pub/sub connection.
+_RECONNECT_INITIAL_DELAY_SECONDS = 1.0
+_RECONNECT_MAX_DELAY_SECONDS = 30.0
+
 
 @dataclass
 class _Entry:
@@ -116,21 +120,47 @@ class PolicyCache:
         self._pubsub_task = asyncio.create_task(self._subscribe_loop())
 
     async def _subscribe_loop(self) -> None:
-        """Subscribe to invalidation channels and drop entries on publish."""
+        """Subscribe to invalidation channels and drop entries on publish.
+
+        Runs until cancelled. If Redis drops the connection it reconnects with
+        backoff instead of giving up; otherwise every later policy change would
+        wait for the TTL until the gateway restarted.
+        """
 
         pattern = f"{self._channel_prefix}*"
-        try:
-            pubsub = self._redis.pubsub()
-            await pubsub.psubscribe(pattern)
-            _log.info("policy_subscriber_started", pattern=pattern)
-            async for message in pubsub.listen():
-                if message.get("type") != "pmessage":
-                    continue
-                channel = message["channel"]
-                tenant_id = channel.rsplit(":", 1)[-1]
-                self.invalidate(tenant_id)
-        except (RedisError, asyncio.CancelledError) as exc:
-            _log.warning("policy_subscriber_stopped", error=str(exc))
+        delay = _RECONNECT_INITIAL_DELAY_SECONDS
+        connected_before = False
+        while True:
+            try:
+                pubsub = self._redis.pubsub()
+                await pubsub.psubscribe(pattern)
+                _log.info("policy_subscriber_started", pattern=pattern)
+                delay = _RECONNECT_INITIAL_DELAY_SECONDS
+                if connected_before:
+                    # Invalidations published while disconnected were missed,
+                    # so cached policies can no longer be trusted.
+                    self._entries.clear()
+                    _log.info("policy_cache_cleared_after_reconnect")
+                connected_before = True
+                async for message in pubsub.listen():
+                    if message.get("type") != "pmessage":
+                        continue
+                    self.invalidate(self._tenant_from_channel(message["channel"]))
+            except RedisError as exc:
+                _log.warning(
+                    "policy_subscriber_disconnected", error=str(exc), retry_in_s=delay
+                )
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, _RECONNECT_MAX_DELAY_SECONDS)
+
+    def _tenant_from_channel(self, channel: str) -> str:
+        """Return the tenant id from an invalidation channel name.
+
+        Strips the known prefix rather than splitting on ":", because tenant
+        ids may themselves contain ":".
+        """
+
+        return channel.removeprefix(self._channel_prefix)
 
     async def stop_subscriber(self) -> None:
         """Cancel the background subscription task."""

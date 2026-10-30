@@ -1,0 +1,34 @@
+# Override for running the stack without any model provider key, used by the
+# CI smoke test and handy locally. It adds a mock OpenAI compatible model
+# (scripts/mock_llm.py) and points the gateway at it instead of LiteLLM.
+#
+#   docker compose -f infra/docker/docker-compose.yml \
+#     -f infra/docker/docker-compose.smoke.yml up --build --wait gateway
+#   python scripts/smoke_test.py --mock-llm
+
+services:
+  mock-llm:
+    image: python:3.11-slim
+    command: ["python", "/app/mock_llm.py", "--host", "0.0.0.0", "--port", "8002"]
+    volumes:
+      - ../../scripts/mock_llm.py:/app/mock_llm.py:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  gateway:
+    environment:
+      GATEWAY_LITELLM_BASE_URL: http://mock-llm:8002
+    # Replace the dependency list so the gateway waits for the mock model
+    # instead of LiteLLM, which is not needed here.
+    depends_on: !override
+      redis:
+        condition: service_healthy
+      management:
+        condition: service_healthy
+      guardrail:
+        condition: service_healthy
+      mock-llm:
+        condition: service_healthy
