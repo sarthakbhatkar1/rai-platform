@@ -55,7 +55,13 @@ class Tenant(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[TenantStatus] = mapped_column(
-        Enum(TenantStatus, name="tenant_status"),
+        # Store values ("active"), not names ("ACTIVE"): the migration creates
+        # the Postgres enum type with the values.
+        Enum(
+            TenantStatus,
+            name="tenant_status",
+            values_callable=lambda members: [m.value for m in members],
+        ),
         nullable=False,
         default=TenantStatus.ACTIVE,
     )
