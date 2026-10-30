@@ -4,7 +4,12 @@ Executes a tenant configured list of stages in order. Within a stage the listed
 guardrails run in parallel, and the stage may fire the LLM call concurrently. A
 BLOCK verdict in a blocking stage short circuits the pipeline and cancels any in
 flight LLM task. A common configuration is a cheap jailbreak check first, then a
-stage that runs PII scanning and the LLM in parallel.
+stage that runs topic checks and the LLM in parallel.
+
+A stage with run_llm sends the original input to the model provider before that
+stage's scans finish, so redaction from that stage cannot apply. Put redacting
+guardrails such as PII in an earlier stage without run_llm; when no stage runs
+the LLM, it is called after all stages with the redacted content.
 """
 
 from __future__ import annotations
@@ -56,25 +61,24 @@ class ConditionalOrchestrator:
             The assembled chat response.
         """
 
-        content = request.last_user_content()
         accumulated: list[GuardrailOutcome] = []
         completion: dict | None = None
 
         for stage in policy.stages:
             scan_task = asyncio.create_task(
-                self._gate.scan(
-                    turn_id=request.turn_id,
-                    tenant_id=request.tenant_id,
-                    guardrail_ids=[g for g in stage.guardrail_ids],
-                    content=content,
-                    direction="input",
-                )
+                self._gate.scan_input(request, policy, policy.enabled_stage_ids(stage))
             )
             llm_task: asyncio.Task[dict] | None = None
             if stage.run_llm and completion is None:
                 llm_task = asyncio.create_task(self._invoker.invoke(request))
 
-            outcome = await scan_task
+            try:
+                outcome = await scan_task
+            except BaseException:
+                # Never leave the LLM call running unobserved if the scan fails.
+                if llm_task is not None:
+                    llm_task.cancel()
+                raise
             accumulated.append(outcome)
 
             if stage.blocking and outcome.is_block:
@@ -107,7 +111,7 @@ class ConditionalOrchestrator:
             )
             completion = await self._invoker.invoke(request, content_override=override)
 
-        output_outcome = await self._scan_output(request, policy, completion)
+        output_outcome = await self._gate.scan_output(request, policy, completion)
         if output_outcome.is_block:
             return ResponseAssembler.blocked(
                 turn_id=request.turn_id,
@@ -122,23 +126,6 @@ class ConditionalOrchestrator:
             input_outcome=input_outcome,
             output_outcome=output_outcome,
             execution_mode=_MODE,
-        )
-
-    async def _scan_output(
-        self, request: TurnRequest, policy: TenantPolicy, completion: dict
-    ) -> GuardrailOutcome:
-        """Scan the model completion on the output direction."""
-
-        output_ids = policy.enabled_output_ids()
-        if not output_ids:
-            return GuardrailOutcome()
-        text = self._invoker.completion_text(completion)
-        return await self._gate.scan(
-            turn_id=request.turn_id,
-            tenant_id=request.tenant_id,
-            guardrail_ids=output_ids,
-            content=text,
-            direction="output",
         )
 
     @staticmethod

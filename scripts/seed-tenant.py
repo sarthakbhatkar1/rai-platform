@@ -2,9 +2,9 @@
 
 Run with: make seed (or uv run python scripts/seed-tenant.py)
 
-Reads the management base URL from ARBITER_MANAGEMENT_URL, defaulting to the
-local stack. Prints the provisioned API key once; store it, it is not retrievable
-again.
+Reads the management base URL from ARBITER_MANAGEMENT_URL and the admin token
+from ARBITER_ADMIN_TOKEN, both defaulting to the local stack. Prints the
+provisioned API key once; store it, it is not retrievable again.
 """
 
 from __future__ import annotations
@@ -17,6 +17,8 @@ import httpx
 
 _MANAGEMENT_URL = os.environ.get("ARBITER_MANAGEMENT_URL", "http://localhost:8003")
 _TENANT_ID = os.environ.get("ARBITER_SEED_TENANT", "tenant-demo")
+# Matches the docker-compose default. Production deployments set their own.
+_ADMIN_TOKEN = os.environ.get("ARBITER_ADMIN_TOKEN", "local-admin-token")
 _TIMEOUT = httpx.Timeout(10.0)
 
 
@@ -26,7 +28,9 @@ def _sample_policy() -> dict:
     return {
         "tenant_id": _TENANT_ID,
         "version": 1,
-        "execution_mode": "parallel",
+        # Sequential so PII redaction applies before the model sees the input.
+        # Parallel mode sends the original input to the provider immediately.
+        "execution_mode": "sequential",
         "input_guardrails": [
             {"guardrail_id": "pii-v1", "enabled": True, "direction": ["input"]},
             {
@@ -52,7 +56,11 @@ def _sample_policy() -> dict:
 def main() -> int:
     """Create the tenant, its policy, and an API key. Returns a process code."""
 
-    with httpx.Client(base_url=_MANAGEMENT_URL, timeout=_TIMEOUT) as client:
+    with httpx.Client(
+        base_url=_MANAGEMENT_URL,
+        timeout=_TIMEOUT,
+        headers={"authorization": f"Bearer {_ADMIN_TOKEN}"},
+    ) as client:
         tenant_resp = client.post(
             "/v1/tenants", json={"tenant_id": _TENANT_ID, "name": "Demo Tenant"}
         )

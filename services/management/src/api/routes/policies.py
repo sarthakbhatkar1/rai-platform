@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+from arbiter_commons.schemas.policy import TenantPolicy
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from arbiter_commons.schemas.policy import TenantPolicy
-
+from src.api.auth import ADMIN, SERVICE
 from src.api.schemas import (
     CreatePolicyRequest,
     PolicyVersionResponse,
@@ -24,7 +24,12 @@ def _service(request: Request, session: AsyncSession) -> PolicyService:
     return PolicyService(session, request.app.state.event_publisher)
 
 
-@router.post("/v1/tenants/{tenant_id}/policy", response_model=PolicyVersionResponse, status_code=201)
+@router.post(
+    "/v1/tenants/{tenant_id}/policy",
+    response_model=PolicyVersionResponse,
+    status_code=201,
+    dependencies=ADMIN,
+)
 async def create_policy(
     request: Request,
     tenant_id: str,
@@ -39,7 +44,7 @@ async def create_policy(
     )
 
 
-@router.get("/v1/tenants/{tenant_id}/policy", response_model=TenantPolicy)
+@router.get("/v1/tenants/{tenant_id}/policy", response_model=TenantPolicy, dependencies=SERVICE)
 async def get_active_policy(
     request: Request,
     tenant_id: str,
@@ -53,6 +58,7 @@ async def get_active_policy(
 @router.get(
     "/v1/tenants/{tenant_id}/policy/versions",
     response_model=list[PolicyVersionResponse],
+    dependencies=ADMIN,
 )
 async def list_policy_versions(
     request: Request,
@@ -73,6 +79,7 @@ async def list_policy_versions(
 @router.post(
     "/v1/tenants/{tenant_id}/policy/rollback",
     response_model=PolicyVersionResponse,
+    dependencies=ADMIN,
 )
 async def rollback_policy(
     request: Request,

@@ -2,8 +2,8 @@
 
 Every policy write inserts a new immutable version and flips the active pointer.
 Rollback re-points the active flag to an existing version without copying or
-mutating data. After any change the new active version is published to Redis so
-caches invalidate promptly.
+mutating data. Each change is committed before the new active version is
+published to Redis, so caches that refetch on the event see the new version.
 """
 
 from __future__ import annotations
@@ -60,10 +60,7 @@ class PolicyService:
             is_active=True,
         )
         self._session.add(row)
-        await self._session.flush()
-        await self._publisher.publish_policy_invalidation(
-            tenant_id, version=next_version
-        )
+        await self._commit_then_publish(tenant_id, version=next_version)
         _log.info("policy_version_created", tenant_id=tenant_id, version=next_version)
         return row
 
@@ -135,12 +132,21 @@ class PolicyService:
 
         await self._deactivate_all(tenant_id)
         target.is_active = True
-        await self._session.flush()
-        await self._publisher.publish_policy_invalidation(
-            tenant_id, version=target_version
-        )
+        await self._commit_then_publish(tenant_id, version=target_version)
         _log.info("policy_rolled_back", tenant_id=tenant_id, version=target_version)
         return target
+
+    async def _commit_then_publish(self, tenant_id: str, *, version: int) -> None:
+        """Commit the policy change, then announce it.
+
+        The invalidation must not be published before the commit. Subscribers
+        refetch the policy as soon as they hear about it; if the transaction were
+        still open they would read and cache the previous version until the
+        cache TTL expired.
+        """
+
+        await self._session.commit()
+        await self._publisher.publish_policy_invalidation(tenant_id, version=version)
 
     async def _next_version(self, tenant_id: str) -> int:
         """Return the next monotonic version number for a tenant."""

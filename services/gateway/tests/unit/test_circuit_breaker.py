@@ -51,7 +51,9 @@ async def test_half_open_recovers() -> None:
     for _ in range(2):
         with pytest.raises(ValueError):
             await breaker.call(_fail)
-    await asyncio.sleep(0.06)
+    # Sleep well past the 0.05s reset timeout. On Windows time.monotonic() ticks
+    # in ~15.6 ms steps, so a 10 ms margin intermittently measured as too short.
+    await asyncio.sleep(0.2)
     result = await breaker.call(_ok)
     assert result == "ok"
     assert breaker.state is CircuitState.CLOSED

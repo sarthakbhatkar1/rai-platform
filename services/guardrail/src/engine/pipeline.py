@@ -1,10 +1,10 @@
 """Parallel scanner execution pipeline.
 
 Resolves guardrail ids to scanners and runs them concurrently with
-asyncio.gather. Per request idempotency caching by turn_id is applied around the
-batch so repeated turns return cached results. A per scanner timeout bounds tail
-latency, and a failing scanner degrades to a BLOCK result rather than failing the
-whole batch.
+asyncio.gather. Each scanner result is cached by tenant, guardrail, direction,
+parameters, and content hash, so identical scans (including retries) reuse the
+verdict. A per scanner timeout bounds tail latency, and a failing scanner
+degrades to a BLOCK result rather than failing the whole batch.
 """
 
 from __future__ import annotations
@@ -88,7 +88,7 @@ class ScanPipeline:
             results = await asyncio.gather(
                 *[
                     self._run_one(
-                        turn_id=turn_id,
+                        tenant_id=tenant_id,
                         guardrail_id=gid,
                         content=content,
                         direction=direction,
@@ -112,7 +112,7 @@ class ScanPipeline:
     async def _run_one(
         self,
         *,
-        turn_id: UUID,
+        tenant_id: str,
         guardrail_id: str,
         content: str,
         direction: str,
@@ -120,9 +120,16 @@ class ScanPipeline:
     ) -> ScannerResult:
         """Run a single guardrail with caching, timeout, and failure handling."""
 
-        cached = await self._cache.get(turn_id, guardrail_id)
+        cache_key = ResultCache.key(
+            tenant_id=tenant_id,
+            guardrail_id=guardrail_id,
+            direction=direction,
+            content=content,
+            parameters=parameters,
+        )
+        cached = await self._cache.get(cache_key)
         if cached is not None:
-            _log.debug("scan_cache_hit", turn_id=str(turn_id), guardrail_id=guardrail_id)
+            _log.debug("scan_cache_hit", guardrail_id=guardrail_id)
             return cached
 
         try:
@@ -139,8 +146,17 @@ class ScanPipeline:
         except GuardrailError as exc:
             _log.error("scan_failed", guardrail_id=guardrail_id, error=str(exc))
             return self._failure_result(guardrail_id, "SCANNER_ERROR")
+        except Exception as exc:
+            # One broken scanner must not fail the batch. Model libraries raise
+            # their own exception types. Without this handler, one
+            # such error would fail the whole gRPC call and the gateway would
+            # return a 500 instead of applying the tenant fail mode.
+            _log.exception(
+                "scan_unexpected_error", guardrail_id=guardrail_id, error=str(exc)
+            )
+            return self._failure_result(guardrail_id, "SCANNER_ERROR")
 
-        await self._cache.set(turn_id, guardrail_id, result)
+        await self._cache.set(cache_key, result)
         return result
 
     @staticmethod

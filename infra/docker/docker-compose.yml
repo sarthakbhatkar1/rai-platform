@@ -119,6 +119,8 @@ services:
       MANAGEMENT_REDIS_URL: redis://redis:6379/0
       MANAGEMENT_OTLP_ENDPOINT: http://jaeger:4317
       MANAGEMENT_API_KEY_PEPPER: ${ARBITER_API_KEY_PEPPER:-local-pepper}
+      MANAGEMENT_ADMIN_TOKEN: ${ARBITER_ADMIN_TOKEN:-local-admin-token}
+      MANAGEMENT_SERVICE_TOKEN: ${ARBITER_SERVICE_TOKEN:-local-service-token}
     ports:
       - "8003:8003"
     depends_on:
@@ -139,6 +141,7 @@ services:
     environment:
       GUARDRAIL_REDIS_URL: redis://redis:6379/0
       GUARDRAIL_MANAGEMENT_BASE_URL: http://management:8003
+      GUARDRAIL_MANAGEMENT_SERVICE_TOKEN: ${ARBITER_SERVICE_TOKEN:-local-service-token}
       GUARDRAIL_OTLP_ENDPOINT: http://jaeger:4317
       GUARDRAIL_STUB_MODELS: ${GUARDRAIL_STUB_MODELS:-true}
     ports:
@@ -163,6 +166,7 @@ services:
       GATEWAY_GUARDRAIL_GRPC_TARGET: guardrail:50051
       GATEWAY_LITELLM_BASE_URL: http://litellm:8002
       GATEWAY_MANAGEMENT_BASE_URL: http://management:8003
+      GATEWAY_MANAGEMENT_SERVICE_TOKEN: ${ARBITER_SERVICE_TOKEN:-local-service-token}
       GATEWAY_REDIS_URL: redis://redis:6379/0
       GATEWAY_OTLP_ENDPOINT: http://jaeger:4317
       GATEWAY_API_KEY_PEPPER: ${ARBITER_API_KEY_PEPPER:-local-pepper}

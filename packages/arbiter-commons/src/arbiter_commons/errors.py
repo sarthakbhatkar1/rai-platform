@@ -49,6 +49,12 @@ class PolicyNotFoundError(ArbiterError):
     code = "policy_not_found"
 
 
+class ForbiddenError(ArbiterError):
+    """Raised when an authenticated caller acts outside what it is allowed to do."""
+
+    code = "forbidden"
+
+
 class RateLimitError(ArbiterError):
     """Raised when a tenant exceeds its configured rate limit."""
 

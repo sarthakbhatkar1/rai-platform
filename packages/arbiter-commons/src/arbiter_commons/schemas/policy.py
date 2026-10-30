@@ -128,3 +128,33 @@ class TenantPolicy(BaseModel):
         """Return the guardrail ids enabled for output scanning."""
 
         return [g.guardrail_id for g in self.output_guardrails if g.enabled]
+
+    def guardrail_parameters(self, direction: str) -> dict[str, dict[str, Any]]:
+        """Return tenant scanner parameters keyed by guardrail id for a direction.
+
+        Args:
+            direction: input or output.
+
+        Returns:
+            Parameters for each enabled guardrail that defines any.
+        """
+
+        configs = self.input_guardrails if direction == "input" else self.output_guardrails
+        return {
+            g.guardrail_id: g.parameters
+            for g in configs
+            if g.enabled and g.parameters
+        }
+
+    def enabled_stage_ids(self, stage: ExecutionStage) -> list[str]:
+        """Return a stage's guardrail ids, minus any disabled in input_guardrails.
+
+        Args:
+            stage: A conditional execution stage.
+
+        Returns:
+            The guardrail ids that should actually run in this stage.
+        """
+
+        disabled = {g.guardrail_id for g in self.input_guardrails if not g.enabled}
+        return [gid for gid in stage.guardrail_ids if gid not in disabled]

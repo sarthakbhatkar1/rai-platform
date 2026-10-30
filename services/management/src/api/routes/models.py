@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.api.auth import ADMIN
 from src.api.schemas import ModelRequest, ModelResponse
 from src.db.models import ModelRegistryRow
 from src.db.session import get_session
@@ -31,7 +32,7 @@ def _to_response(row: ModelRegistryRow) -> ModelResponse:
     )
 
 
-@router.get("/v1/models", response_model=list[ModelResponse])
+@router.get("/v1/models", response_model=list[ModelResponse], dependencies=ADMIN)
 async def list_models(
     session: AsyncSession = Depends(get_session),
 ) -> list[ModelResponse]:
@@ -43,7 +44,7 @@ async def list_models(
     return [_to_response(row) for row in result.scalars().all()]
 
 
-@router.post("/v1/models", response_model=ModelResponse, status_code=201)
+@router.post("/v1/models", response_model=ModelResponse, status_code=201, dependencies=ADMIN)
 async def create_model(
     body: ModelRequest,
     session: AsyncSession = Depends(get_session),
@@ -62,7 +63,7 @@ async def create_model(
     return _to_response(row)
 
 
-@router.delete("/v1/models/{model_id}", status_code=204)
+@router.delete("/v1/models/{model_id}", status_code=204, dependencies=ADMIN)
 async def delete_model(
     model_id: UUID,
     session: AsyncSession = Depends(get_session),

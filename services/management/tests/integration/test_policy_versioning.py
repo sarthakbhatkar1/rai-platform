@@ -1,40 +1,11 @@
 """Integration tests for immutable policy versioning.
 
-These require a real Postgres database because the schema uses JSONB, UUID, and a
-partial unique index. They are skipped unless MANAGEMENT_TEST_DATABASE_URL is set
-to an asyncpg URL pointing at a disposable test database.
+These run on SQLite by default and on Postgres when MANAGEMENT_TEST_DATABASE_URL
+is set (see tests/conftest.py). The partial unique index on the active version
+exists only in the Postgres migration.
 """
 
 from __future__ import annotations
-
-import os
-
-import pytest
-
-_TEST_DB = os.environ.get("MANAGEMENT_TEST_DATABASE_URL")
-
-pytestmark = pytest.mark.skipif(
-    _TEST_DB is None,
-    reason="set MANAGEMENT_TEST_DATABASE_URL to run policy versioning tests",
-)
-
-
-@pytest.fixture
-async def session():
-    """Provide a session against a freshly migrated test database."""
-
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-
-    from src.db.models import Base
-
-    engine = create_async_engine(_TEST_DB)
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-        await conn.run_sync(Base.metadata.create_all)
-    factory = async_sessionmaker(engine, expire_on_commit=False)
-    async with factory() as sess:
-        yield sess
-    await engine.dispose()
 
 
 class _NullPublisher:

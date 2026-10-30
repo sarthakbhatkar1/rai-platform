@@ -75,6 +75,7 @@ class GuardrailClient:
         content: str,
         direction: str,
         parameters: dict[str, dict] | None = None,
+        conversation_id: UUID | None = None,
     ) -> BatchScanResponse:
         """Run a batch scan over gRPC.
 
@@ -85,6 +86,7 @@ class GuardrailClient:
             content: Text to scan.
             direction: input or output.
             parameters: Optional per guardrail parameter overrides.
+            conversation_id: Conversation the turn belongs to, for audit.
 
         Returns:
             The aggregated batch scan response.
@@ -111,6 +113,7 @@ class GuardrailClient:
             content=content,
             direction=_DIRECTION_TO_PROTO.get(direction, 1),
             params=params,
+            conversation_id=str(conversation_id) if conversation_id else "",
         )
         try:
             response = await self._stub.ScanBatch(request, timeout=self._timeout)

@@ -41,6 +41,9 @@ message BatchScanRequest {
   string content = 4;
   Direction direction = 5;
   repeated GuardrailParams params = 6;
+  // Conversation this turn belongs to, used to correlate audit events. Empty
+  // when the caller has no conversation context.
+  string conversation_id = 7;
 }
 
 // Result for a single guardrail id.

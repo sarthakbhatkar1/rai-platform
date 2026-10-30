@@ -14,9 +14,9 @@ import httpx
 
 from arbiter_commons.logging import get_logger
 from arbiter_commons.schemas.audit import AuditDirection, AuditEvent
-from arbiter_commons.schemas.scan import Verdict
+from arbiter_commons.schemas.scan import BatchScanResponse, Verdict
 from arbiter_commons.tracing import current_trace_id_hex
-from uuid import UUID
+from uuid import UUID, uuid4
 
 _log = get_logger(__name__)
 
@@ -28,17 +28,20 @@ class AuditEmitter:
     """Emits audit events to the management service in the background."""
 
     def __init__(
-        self, base_url: str, *, timeout_seconds: float
+        self, base_url: str, *, timeout_seconds: float, service_token: str = ""
     ) -> None:
         """Initialize the emitter.
 
         Args:
             base_url: Management service base URL.
             timeout_seconds: Per request timeout for audit posts.
+            service_token: Bearer token for the management audit route.
         """
 
         self._client = httpx.AsyncClient(
-            base_url=base_url, timeout=httpx.Timeout(timeout_seconds)
+            base_url=base_url,
+            timeout=httpx.Timeout(timeout_seconds),
+            headers={"authorization": f"Bearer {service_token}"},
         )
         self._tasks: set[asyncio.Task[None]] = set()
 
@@ -87,6 +90,43 @@ class AuditEmitter:
         task = asyncio.create_task(self._post(event))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+    def emit_batch(
+        self,
+        *,
+        tenant_id: str,
+        conversation_id: UUID | None,
+        direction: str,
+        content: str,
+        response: BatchScanResponse,
+    ) -> None:
+        """Schedule the audit event for one batch scan.
+
+        Shared by the REST and gRPC transports so every scan is audited the same
+        way regardless of how it arrived.
+
+        Args:
+            tenant_id: Owning tenant identifier.
+            conversation_id: Conversation the turn belongs to, or None when the
+                caller did not supply one (a random id is recorded instead).
+            direction: input or output.
+            content: Scanned content, hashed before sending.
+            response: The batch scan response being audited.
+        """
+
+        triggered: list[str] = []
+        for result in response.results:
+            triggered.extend(result.triggered_rules)
+        self.emit(
+            tenant_id=tenant_id,
+            conversation_id=conversation_id or uuid4(),
+            turn_id=response.turn_id,
+            direction=AuditDirection(direction),
+            verdict=response.overall_verdict,
+            triggered_rules=triggered,
+            content=content,
+            latency_ms=response.total_latency_ms,
+        )
 
     async def _post(self, event: AuditEvent) -> None:
         """Post a single audit event, swallowing transport errors."""

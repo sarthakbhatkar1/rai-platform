@@ -6,13 +6,10 @@ scan pipeline in the engine layer, fire audit events, and shape the response.
 
 from __future__ import annotations
 
-from uuid import uuid4
-
 from fastapi import APIRouter, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from arbiter_commons.health import HealthStatus
-from arbiter_commons.schemas.audit import AuditDirection
 from arbiter_commons.schemas.scan import BatchScanResponse, ScanResult
 
 from src.api.schemas import (
@@ -48,19 +45,12 @@ async def scan_batch(request: Request, body: BatchScanHTTPRequest) -> BatchScanR
         parameters=body.parameters,
     )
 
-    triggered: list[str] = []
-    for result in response.results:
-        triggered.extend(result.triggered_rules)
-
-    emitter.emit(
+    emitter.emit_batch(
         tenant_id=body.tenant_id,
-        conversation_id=body.conversation_id or uuid4(),
-        turn_id=body.turn_id,
-        direction=AuditDirection(body.direction.value),
-        verdict=response.overall_verdict,
-        triggered_rules=triggered,
+        conversation_id=body.conversation_id,
+        direction=body.direction.value,
         content=body.content,
-        latency_ms=response.total_latency_ms,
+        response=response,
     )
     return response
 

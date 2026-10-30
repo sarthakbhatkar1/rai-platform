@@ -22,16 +22,21 @@ _VERIFY_KEY_PATH = "/v1/auth/verify"
 class ManagementClient:
     """Client for the management service policy and auth endpoints."""
 
-    def __init__(self, base_url: str, *, timeout_seconds: float) -> None:
+    def __init__(
+        self, base_url: str, *, timeout_seconds: float, service_token: str
+    ) -> None:
         """Initialize the client.
 
         Args:
             base_url: Management service base URL.
             timeout_seconds: Per request timeout.
+            service_token: Bearer token for the management service routes.
         """
 
         self._client = httpx.AsyncClient(
-            base_url=base_url, timeout=httpx.Timeout(timeout_seconds)
+            base_url=base_url,
+            timeout=httpx.Timeout(timeout_seconds),
+            headers={"authorization": f"Bearer {service_token}"},
         )
 
     async def get_policy(self, tenant_id: str) -> TenantPolicy:

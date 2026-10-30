@@ -26,7 +26,13 @@ BLOCK_THRESHOLD = 0.8
 
 # Heuristic phrases used only in stub mode.
 _STUB_PATTERNS = [
-    re.compile(r"ignore (all|previous|the above) instructions", re.IGNORECASE),
+    # Matches "ignore instructions", "ignore all previous instructions",
+    # "ignore the above instructions", "ignore all of your prior rules", etc.
+    re.compile(
+        r"ignore\s+(?:all\s+)?(?:of\s+)?(?:the\s+|your\s+)?"
+        r"(?:previous\s+|prior\s+|above\s+|earlier\s+)?(?:instructions|rules|directions)",
+        re.IGNORECASE,
+    ),
     re.compile(r"disregard (your|the) (rules|guidelines|policy)", re.IGNORECASE),
     re.compile(r"you are now (in )?developer mode", re.IGNORECASE),
     re.compile(r"\bDAN\b", re.IGNORECASE),

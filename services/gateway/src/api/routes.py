@@ -10,6 +10,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
+from arbiter_commons.errors import ForbiddenError
 from arbiter_commons.health import HealthStatus
 
 from src.api.schemas import (
@@ -21,6 +22,33 @@ from src.api.schemas import (
 from src.orchestrator.assembler import TurnRequest
 
 router = APIRouter()
+
+
+def _authenticated_tenant(request: Request, claimed_tenant_id: str) -> str:
+    """Return the tenant the API key was verified for, rejecting mismatches.
+
+    The body still carries tenant_id for compatibility, but it is never trusted
+    on its own: the auth middleware verified the key against the tenant header,
+    and that verified tenant is the only one whose policy and limits may apply.
+
+    Args:
+        request: The incoming request, carrying the verified tenant in state.
+        claimed_tenant_id: The tenant_id from the request body.
+
+    Returns:
+        The authenticated tenant id.
+
+    Raises:
+        ForbiddenError: If the body names a different tenant.
+    """
+
+    tenant_id: str = request.state.tenant_id
+    if claimed_tenant_id != tenant_id:
+        raise ForbiddenError(
+            "tenant_id in the request body does not match the authenticated tenant",
+            code="tenant_mismatch",
+        )
+    return tenant_id
 
 
 @router.post("/v1/chat", response_model=ChatResponse, tags=["inference"])
@@ -37,7 +65,7 @@ async def chat(request: Request, body: ChatRequest) -> ChatResponse:
 
     service = request.app.state.gateway_service
     turn = TurnRequest(
-        tenant_id=body.tenant_id,
+        tenant_id=_authenticated_tenant(request, body.tenant_id),
         conversation_id=body.conversation_id,
         turn_id=body.turn_id,
         messages=[m.model_dump() for m in body.messages],
@@ -63,7 +91,7 @@ async def complete(request: Request, body: CompleteRequest) -> ChatResponse:
 
     service = request.app.state.gateway_service
     turn = TurnRequest(
-        tenant_id=body.tenant_id,
+        tenant_id=_authenticated_tenant(request, body.tenant_id),
         conversation_id=body.conversation_id,
         turn_id=body.turn_id,
         messages=[{"role": "user", "content": body.prompt}],

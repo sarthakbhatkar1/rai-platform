@@ -54,6 +54,13 @@ def _build_app(settings: ManagementSettings) -> FastAPI:
 
         log.info("management_starting", service=settings.service_name)
 
+        if not settings.admin_token or not settings.service_token:
+            # Refuse to serve an API that can mint keys and rewrite policies
+            # without authentication.
+            raise RuntimeError(
+                "MANAGEMENT_ADMIN_TOKEN and MANAGEMENT_SERVICE_TOKEN must both be set"
+            )
+
         init_engine(
             settings.database_url,
             pool_size=settings.db_pool_size,

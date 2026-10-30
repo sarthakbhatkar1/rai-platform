@@ -35,10 +35,16 @@ kubectl create namespace arbiter
 kubectl create secret generic arbiter-secrets -n arbiter \
   --from-literal=database-url="postgresql+asyncpg://arbiter:PASSWORD@PG_FQDN:5432/arbiter" \
   --from-literal=api-key-pepper="$(openssl rand -hex 32)" \
+  --from-literal=admin-token="$(openssl rand -hex 32)" \
+  --from-literal=service-token="$(openssl rand -hex 32)" \
   --from-literal=litellm-master-key="sk-$(openssl rand -hex 24)" \
   --from-literal=openai-api-key="$OPENAI_API_KEY" \
   --from-literal=anthropic-api-key="$ANTHROPIC_API_KEY"
 ```
+
+The management service will not start without `admin-token` and `service-token`.
+Keep the admin token for operators; the gateway and guardrail only receive the
+service token.
 
 ## 4. Install the observability stack
 

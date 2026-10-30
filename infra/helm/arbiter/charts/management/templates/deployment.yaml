@@ -45,6 +45,16 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.global.secretName }}
                   key: api-key-pepper
+            - name: MANAGEMENT_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.secretName }}
+                  key: admin-token
+            - name: MANAGEMENT_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.secretName }}
+                  key: service-token
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           livenessProbe:

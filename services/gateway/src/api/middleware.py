@@ -18,6 +18,7 @@ from starlette.types import ASGIApp
 from arbiter_commons.errors import (
     ArbiterError,
     CircuitOpenError,
+    ForbiddenError,
     PolicyNotFoundError,
     RateLimitError,
     UpstreamUnavailableError,
@@ -106,8 +107,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
 class ErrorTranslationMiddleware(BaseHTTPMiddleware):
     """Translates domain errors into HTTP responses with proper status codes."""
 
-    async def dispatch(self, request: Request, call_next):
-        """Run the request, mapping known Arbiter errors to HTTP responses."""
+    async def dispatch(self, request: Request, call_next):  # noqa: PLR0911
+        """Run the request, mapping known Arbiter errors to HTTP responses.
+
+        One explicit branch per error type keeps each status code and header
+        easy to audit, hence the many return statements.
+        """
 
         try:
             return await call_next(request)
@@ -128,6 +133,10 @@ class ErrorTranslationMiddleware(BaseHTTPMiddleware):
                 status_code=503,
                 content={"error": exc.code, "message": exc.message},
                 headers={"Retry-After": "5"},
+            )
+        except ForbiddenError as exc:
+            return JSONResponse(
+                status_code=403, content={"error": exc.code, "message": exc.message}
             )
         except PolicyNotFoundError as exc:
             return JSONResponse(

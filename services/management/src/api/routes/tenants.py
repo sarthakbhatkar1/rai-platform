@@ -7,6 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.api.auth import ADMIN, SERVICE
 from src.api.schemas import (
     CreateApiKeyResponse,
     CreateTenantRequest,
@@ -28,7 +29,7 @@ def _service(request: Request, session: AsyncSession) -> TenantService:
     return TenantService(session, pepper=request.app.state.settings.api_key_pepper)
 
 
-@router.post("/v1/tenants", response_model=TenantResponse, status_code=201)
+@router.post("/v1/tenants", response_model=TenantResponse, status_code=201, dependencies=ADMIN)
 async def create_tenant(
     request: Request,
     body: CreateTenantRequest,
@@ -47,7 +48,7 @@ async def create_tenant(
     )
 
 
-@router.get("/v1/tenants/{tenant_id}", response_model=TenantResponse)
+@router.get("/v1/tenants/{tenant_id}", response_model=TenantResponse, dependencies=ADMIN)
 async def get_tenant(
     request: Request,
     tenant_id: str,
@@ -64,7 +65,7 @@ async def get_tenant(
     )
 
 
-@router.put("/v1/tenants/{tenant_id}", response_model=TenantResponse)
+@router.put("/v1/tenants/{tenant_id}", response_model=TenantResponse, dependencies=ADMIN)
 async def update_tenant(
     request: Request,
     tenant_id: str,
@@ -88,6 +89,7 @@ async def update_tenant(
     "/v1/tenants/{tenant_id}/keys",
     response_model=CreateApiKeyResponse,
     status_code=201,
+    dependencies=ADMIN,
 )
 async def create_api_key(
     request: Request,
@@ -100,7 +102,7 @@ async def create_api_key(
     return CreateApiKeyResponse(key_id=key.id, api_key=raw)
 
 
-@router.delete("/v1/tenants/{tenant_id}/keys/{key_id}", status_code=204)
+@router.delete("/v1/tenants/{tenant_id}/keys/{key_id}", status_code=204, dependencies=ADMIN)
 async def revoke_api_key(
     request: Request,
     tenant_id: str,
@@ -112,7 +114,7 @@ async def revoke_api_key(
     await _service(request, session).revoke_api_key(tenant_id, key_id)
 
 
-@router.post("/v1/auth/verify", response_model=VerifyKeyResponse)
+@router.post("/v1/auth/verify", response_model=VerifyKeyResponse, dependencies=SERVICE)
 async def verify_key(
     request: Request,
     body: VerifyKeyRequest,

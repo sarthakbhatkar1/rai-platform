@@ -34,6 +34,8 @@ paths:
                 $ref: "#/components/schemas/ChatResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/TenantMismatch"
         "429":
           $ref: "#/components/responses/RateLimited"
         "503":
@@ -55,6 +57,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ChatResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/TenantMismatch"
         "429":
           $ref: "#/components/responses/RateLimited"
         "503":
@@ -100,6 +106,14 @@ components:
   responses:
     Unauthorized:
       description: Missing or invalid credentials
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TenantMismatch:
+      description: >
+        The body tenant_id differs from the tenant the API key was verified for
+        (the x-arbiter-tenant header). Error code tenant_mismatch.
       content:
         application/json:
           schema:

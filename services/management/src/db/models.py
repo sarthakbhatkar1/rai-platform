@@ -16,14 +16,20 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    JSON,
     Integer,
     String,
     Text,
     UniqueConstraint,
+    Uuid,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+# JSONB on Postgres, plain JSON elsewhere. The Postgres schema itself is defined
+# by the Alembic migrations; portable types let the same models run on SQLite
+# for tests and the single container deployment.
+_JSON = JSON().with_variant(JSONB(), "postgresql")
 
 def _utcnow() -> datetime:
     """Return the current UTC time as a timezone aware datetime."""
@@ -65,7 +71,7 @@ class ApiKey(Base):
     __tablename__ = "api_keys"
 
     id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     tenant_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
@@ -93,13 +99,13 @@ class PolicyVersion(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     tenant_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
     )
     version: Mapped[int] = mapped_column(Integer, nullable=False)
-    config_json: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    config_json: Mapped[dict] = mapped_column(_JSON, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
@@ -112,13 +118,13 @@ class GuardrailConfigRow(Base):
     __tablename__ = "guardrail_configs"
 
     id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     guardrail_id: Mapped[str] = mapped_column(
         String(128), nullable=False, index=True
     )
     scanner_type: Mapped[str] = mapped_column(String(64), nullable=False)
-    parameters_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    parameters_json: Mapped[dict] = mapped_column(_JSON, nullable=False, default=dict)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
@@ -128,13 +134,13 @@ class ModelRegistryRow(Base):
     __tablename__ = "model_registry"
 
     id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     model_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
     deployment_name: Mapped[str] = mapped_column(String(255), nullable=False)
-    tenant_ids: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
-    config_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    tenant_ids: Mapped[list] = mapped_column(_JSON, nullable=False, default=list)
+    config_json: Mapped[dict] = mapped_column(_JSON, nullable=False, default=dict)
 
 
 class AuditEventRow(Base):
@@ -147,15 +153,15 @@ class AuditEventRow(Base):
     __tablename__ = "audit_events"
 
     id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    conversation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
-    turn_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    turn_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     direction: Mapped[str] = mapped_column(String(8), nullable=False)
     verdict: Mapped[str] = mapped_column(String(8), nullable=False, index=True)
     triggered_rules_json: Mapped[list] = mapped_column(
-        JSONB, nullable=False, default=list
+        _JSON, nullable=False, default=list
     )
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)

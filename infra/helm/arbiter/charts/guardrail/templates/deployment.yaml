@@ -43,6 +43,11 @@ spec:
               value: {{ .Values.global.redisUrl | quote }}
             - name: GUARDRAIL_MANAGEMENT_BASE_URL
               value: "http://{{ .Release.Name }}-management:8003"
+            - name: GUARDRAIL_MANAGEMENT_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.secretName }}
+                  key: service-token
             - name: GUARDRAIL_OTLP_ENDPOINT
               value: {{ .Values.global.otlpEndpoint | quote }}
             - name: GUARDRAIL_STUB_MODELS

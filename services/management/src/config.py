@@ -48,6 +48,13 @@ class ManagementSettings(BaseSettings):
     # API key hashing pepper, shared with the gateway.
     api_key_pepper: str = Field(default="")
 
+    # Bearer tokens protecting this API. The admin token grants every route. The
+    # service token grants only the routes other Arbiter services call: API key
+    # verification, active policy fetch, and audit ingest. Both are required;
+    # the service refuses to start without them.
+    admin_token: str = Field(default="")
+    service_token: str = Field(default="")
+
     # Observability.
     otlp_endpoint: str = Field(default="http://jaeger:4317")
     tracing_enabled: bool = Field(default=True)

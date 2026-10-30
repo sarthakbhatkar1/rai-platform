@@ -133,18 +133,22 @@ changes are needed.
 
 ## How to configure a tenant policy
 
-A policy is immutable and versioned. Create a new version with the management API:
+A policy is immutable and versioned. Create a new version with the management API.
+Every management route requires a bearer token: the admin token for operator
+routes like this one (ARBITER_ADMIN_TOKEN, `local-admin-token` in the local stack).
 
 ```bash
 curl -fsS http://localhost:8003/v1/tenants/tenant-demo/policy \
   -H "content-type: application/json" \
+  -H "authorization: Bearer local-admin-token" \
   -d '{
     "policy": {
       "tenant_id": "tenant-demo",
       "version": 1,
       "execution_mode": "conditional",
       "input_guardrails": [
-        {"guardrail_id": "pii-v1", "enabled": true, "direction": ["input"]},
+        {"guardrail_id": "pii-v1", "enabled": true, "direction": ["input"],
+         "parameters": {"entities": ["US_SSN", "CREDIT_CARD", "EMAIL_ADDRESS"]}},
         {"guardrail_id": "jailbreak-promptguard-v2", "enabled": true, "direction": ["input"]}
       ],
       "output_guardrails": [
@@ -152,7 +156,7 @@ curl -fsS http://localhost:8003/v1/tenants/tenant-demo/policy \
       ],
       "stages": [
         {"name": "jailbreak", "guardrail_ids": ["jailbreak-promptguard-v2"], "run_llm": false, "blocking": true},
-        {"name": "pii_and_llm", "guardrail_ids": ["pii-v1"], "run_llm": true, "blocking": true}
+        {"name": "pii", "guardrail_ids": ["pii-v1"], "run_llm": false, "blocking": true}
       ],
       "fail_mode": "fail_closed",
       "rate_limit": {"requests_per_minute": 600, "tokens_per_minute": 200000},
@@ -168,11 +172,18 @@ the gateway invalidates its cache within milliseconds.
 ### Execution modes
 
 - parallel: fire the guardrail scan and the LLM call together; cancel the LLM if
-  the guardrail returns BLOCK.
+  the guardrail returns BLOCK. The original input reaches the model provider
+  before the scan finishes, so input redaction cannot apply in this mode.
 - sequential: scan first, only call the LLM when the verdict permits; send
   redacted input to the model when PII is found.
 - conditional: a tenant defined DAG of stages, for example a cheap jailbreak check
-  first, then PII scanning and the LLM in parallel.
+  first, then PII scanning. A stage with run_llm starts the model call
+  concurrently with that stage's scans, so keep redacting guardrails such as PII
+  in a stage without run_llm. If no stage runs the LLM, it is called after the
+  last stage with the redacted input.
+
+In every mode the output is scanned before it is returned. A BLOCK withholds the
+completion; a REDACT returns the completion with sensitive spans masked.
 
 ## Repository layout
 

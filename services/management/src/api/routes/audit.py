@@ -9,12 +9,12 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from arbiter_commons.schemas.audit import AuditEvent
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from arbiter_commons.schemas.audit import AuditEvent
-
+from src.api.auth import ADMIN, SERVICE
 from src.api.schemas import AuditEventResponse
 from src.db.models import AuditEventRow
 from src.db.session import get_session
@@ -22,7 +22,7 @@ from src.db.session import get_session
 router = APIRouter(tags=["audit"])
 
 
-@router.post("/v1/audit/events", status_code=202)
+@router.post("/v1/audit/events", status_code=202, dependencies=SERVICE)
 async def ingest_audit_event(request: Request, event: AuditEvent) -> Response:
     """Enqueue an audit event for background persistence.
 
@@ -34,7 +34,7 @@ async def ingest_audit_event(request: Request, event: AuditEvent) -> Response:
     return Response(status_code=202)
 
 
-@router.get("/v1/audit", response_model=list[AuditEventResponse])
+@router.get("/v1/audit", response_model=list[AuditEventResponse], dependencies=ADMIN)
 async def query_audit(
     tenant_id: str | None = Query(default=None),
     start: datetime | None = Query(default=None),

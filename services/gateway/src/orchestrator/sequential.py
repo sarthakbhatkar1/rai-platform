@@ -15,7 +15,6 @@ from arbiter_commons.schemas.scan import Verdict
 from src.api.schemas import ChatResponse
 from src.orchestrator.assembler import (
     GuardrailGate,
-    GuardrailOutcome,
     LLMInvoker,
     ResponseAssembler,
     TurnRequest,
@@ -52,13 +51,8 @@ class SequentialOrchestrator:
             The assembled chat response.
         """
 
-        content = request.last_user_content()
-        input_outcome = await self._gate.scan(
-            turn_id=request.turn_id,
-            tenant_id=request.tenant_id,
-            guardrail_ids=policy.enabled_input_ids(),
-            content=content,
-            direction="input",
+        input_outcome = await self._gate.scan_input(
+            request, policy, policy.enabled_input_ids()
         )
         if input_outcome.is_block:
             _log.info("sequential_blocked_on_input", turn_id=str(request.turn_id))
@@ -77,7 +71,7 @@ class SequentialOrchestrator:
         )
         completion = await self._invoker.invoke(request, content_override=override)
 
-        output_outcome = await self._scan_output(request, policy, completion)
+        output_outcome = await self._gate.scan_output(request, policy, completion)
         if output_outcome.is_block:
             _log.info("sequential_blocked_on_output", turn_id=str(request.turn_id))
             return ResponseAssembler.blocked(
@@ -93,21 +87,4 @@ class SequentialOrchestrator:
             input_outcome=input_outcome,
             output_outcome=output_outcome,
             execution_mode=_MODE,
-        )
-
-    async def _scan_output(
-        self, request: TurnRequest, policy: TenantPolicy, completion: dict
-    ) -> GuardrailOutcome:
-        """Scan the model completion on the output direction."""
-
-        output_ids = policy.enabled_output_ids()
-        if not output_ids:
-            return GuardrailOutcome()
-        text = self._invoker.completion_text(completion)
-        return await self._gate.scan(
-            turn_id=request.turn_id,
-            tenant_id=request.tenant_id,
-            guardrail_ids=output_ids,
-            content=text,
-            direction="output",
         )

@@ -1,16 +1,11 @@
-# Root workspace configuration for Arbiter. Tooling (ruff, mypy, pytest) is
+# Root tooling configuration for Arbiter. Tooling (ruff, mypy, pytest) is
 # configured here and inherited by every service and package. Per service
-# dependencies live in each service pyproject.toml; uv manages them with the path
-# sources declared there.
-
-[tool.uv.workspace]
-members = [
-    "packages/arbiter-commons",
-    "packages/arbiter-testing",
-    "services/gateway",
-    "services/guardrail",
-    "services/management",
-]
+# dependencies live in each service pyproject.toml; uv resolves the shared
+# packages through the path sources declared there.
+#
+# There is deliberately no [tool.uv.workspace] table. uv rejects path sources
+# between workspace members, and the Dockerfiles build each service without a
+# workspace root, so path sources are the one form that works in both places.
 
 [tool.ruff]
 target-version = "py311"

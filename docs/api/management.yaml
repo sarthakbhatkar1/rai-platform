@@ -4,7 +4,14 @@ info:
   version: 0.1.0
   description: >
     Control plane for tenants, API keys, immutable versioned policies, guardrail
-    configuration, the model registry, and the audit log.
+    configuration, the model registry, and the audit log. Every route except
+    health requires a bearer token. The admin token (MANAGEMENT_ADMIN_TOKEN)
+    grants all routes. The service token (MANAGEMENT_SERVICE_TOKEN) grants only
+    POST /v1/auth/verify, GET /v1/tenants/{tenant_id}/policy, and
+    POST /v1/audit/events. A missing token returns 401; a token not allowed for
+    the route returns 403.
+security:
+  - bearerAuth: []
 servers:
   - url: http://localhost:8003
     description: Local
@@ -305,6 +312,10 @@ paths:
                   valid:
                     type: boolean
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
   parameters:
     TenantId:
       name: tenant_id

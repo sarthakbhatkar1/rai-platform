@@ -13,9 +13,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from uuid import UUID
 
-from arbiter_commons.errors import CircuitOpenError, UpstreamUnavailableError
+from arbiter_commons.errors import (
+    CircuitOpenError,
+    GuardrailError,
+    UpstreamUnavailableError,
+)
 from arbiter_commons.logging import get_logger
-from arbiter_commons.schemas.policy import FailMode
+from arbiter_commons.schemas.policy import FailMode, TenantPolicy
 from arbiter_commons.schemas.scan import ScannerResult, Verdict
 from arbiter_commons.tracing import SpanAttr, get_tracer
 
@@ -86,6 +90,58 @@ class GuardrailGate:
         self._breaker = breaker
         self._fail_mode = fail_mode
 
+    async def scan_input(
+        self, request: TurnRequest, policy: TenantPolicy, guardrail_ids: list[str]
+    ) -> GuardrailOutcome:
+        """Scan the turn's latest user message with the tenant's parameters.
+
+        Args:
+            request: The normalized turn request.
+            policy: The active tenant policy, source of scanner parameters.
+            guardrail_ids: Input guardrails to run, may be empty.
+
+        Returns:
+            The input :class:`GuardrailOutcome`.
+        """
+
+        return await self.scan(
+            turn_id=request.turn_id,
+            tenant_id=request.tenant_id,
+            conversation_id=request.conversation_id,
+            guardrail_ids=guardrail_ids,
+            content=request.last_user_content(),
+            direction="input",
+            parameters=policy.guardrail_parameters("input"),
+        )
+
+    async def scan_output(
+        self, request: TurnRequest, policy: TenantPolicy, completion: dict
+    ) -> GuardrailOutcome:
+        """Scan the model completion with the tenant's output guardrails.
+
+        Args:
+            request: The normalized turn request.
+            policy: The active tenant policy.
+            completion: The OpenAI shaped completion to scan.
+
+        Returns:
+            The output :class:`GuardrailOutcome`, PASS when no output guardrails
+            are enabled.
+        """
+
+        output_ids = policy.enabled_output_ids()
+        if not output_ids:
+            return GuardrailOutcome()
+        return await self.scan(
+            turn_id=request.turn_id,
+            tenant_id=request.tenant_id,
+            conversation_id=request.conversation_id,
+            guardrail_ids=output_ids,
+            content=LLMInvoker.completion_text(completion),
+            direction="output",
+            parameters=policy.guardrail_parameters("output"),
+        )
+
     async def scan(
         self,
         *,
@@ -95,6 +151,7 @@ class GuardrailGate:
         content: str,
         direction: str,
         parameters: dict[str, dict] | None = None,
+        conversation_id: UUID | None = None,
     ) -> GuardrailOutcome:
         """Scan content, applying the circuit breaker and fail mode.
 
@@ -105,10 +162,11 @@ class GuardrailGate:
             content: Text to scan.
             direction: input or output.
             parameters: Optional per guardrail parameters.
+            conversation_id: Conversation the turn belongs to, for audit.
 
         Returns:
-            A :class:`GuardrailOutcome`. On guardrail unavailability the verdict
-            follows the tenant fail mode.
+            A :class:`GuardrailOutcome`. When the guardrail service is
+            unavailable or errors, the verdict follows the tenant fail mode.
         """
 
         if not guardrail_ids:
@@ -126,8 +184,12 @@ class GuardrailGate:
                     content=content,
                     direction=direction,
                     parameters=parameters,
+                    conversation_id=conversation_id,
                 )
-            except (CircuitOpenError, UpstreamUnavailableError) as exc:
+            except (CircuitOpenError, UpstreamUnavailableError, GuardrailError) as exc:
+                # GuardrailError covers non transport failures such as an
+                # internal RPC error. Those must follow the tenant fail mode too,
+                # rather than escaping as a 500.
                 return self._degraded_outcome(exc)
 
             triggered: list[str] = []
@@ -288,8 +350,16 @@ class ResponseAssembler:
             execution_mode: The orchestration mode that was used.
 
         Returns:
-            A :class:`ChatResponse` with the completion and metadata.
+            A :class:`ChatResponse` with the completion and metadata. When the
+            output verdict is REDACT, the completion text is replaced with the
+            redacted text.
         """
+
+        if (
+            output_outcome.verdict is Verdict.REDACT
+            and output_outcome.redacted_content is not None
+        ):
+            completion = _with_completion_text(completion, output_outcome.redacted_content)
 
         triggered = list(input_outcome.triggered_rules) + list(
             output_outcome.triggered_rules
@@ -304,3 +374,22 @@ class ResponseAssembler:
             scan_latency_ms=input_outcome.latency_ms + output_outcome.latency_ms,
         )
         return ChatResponse(arbiter=meta, completion=completion, message=None)
+
+
+def _with_completion_text(completion: dict, text: str) -> dict:
+    """Return a copy of an OpenAI shaped completion with its first message text replaced.
+
+    Args:
+        completion: The original completion. It is not modified.
+        text: The replacement assistant text.
+
+    Returns:
+        A new completion dict.
+    """
+
+    choices = completion.get("choices") or []
+    if not choices:
+        return completion
+    first = dict(choices[0])
+    first["message"] = {**first.get("message", {}), "content": text}
+    return {**completion, "choices": [first, *choices[1:]]}

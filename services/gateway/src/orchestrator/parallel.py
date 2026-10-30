@@ -3,8 +3,9 @@
 Fires the input guardrail scan and the LLM call simultaneously. If the guardrail
 returns BLOCK, the LLM task is cancelled immediately so no tokens are wasted.
 Otherwise the completion is scanned on the output direction before being
-returned. This mode minimizes latency at the cost of occasionally running the
-LLM on input that a slower guardrail would have redacted.
+returned. This mode minimizes latency at the cost of sending the original input
+to the model provider before the scan finishes, so input redaction cannot apply.
+Tenants that redact PII on input should use sequential or conditional mode.
 """
 
 from __future__ import annotations
@@ -18,7 +19,6 @@ from arbiter_commons.schemas.policy import TenantPolicy
 from src.api.schemas import ChatResponse
 from src.orchestrator.assembler import (
     GuardrailGate,
-    GuardrailOutcome,
     LLMInvoker,
     ResponseAssembler,
     TurnRequest,
@@ -55,19 +55,17 @@ class ParallelOrchestrator:
             The assembled chat response.
         """
 
-        content = request.last_user_content()
         scan_task = asyncio.create_task(
-            self._gate.scan(
-                turn_id=request.turn_id,
-                tenant_id=request.tenant_id,
-                guardrail_ids=policy.enabled_input_ids(),
-                content=content,
-                direction="input",
-            )
+            self._gate.scan_input(request, policy, policy.enabled_input_ids())
         )
         llm_task = asyncio.create_task(self._invoker.invoke(request))
 
-        input_outcome = await scan_task
+        try:
+            input_outcome = await scan_task
+        except BaseException:
+            # Never leave the LLM call running unobserved if the scan fails.
+            llm_task.cancel()
+            raise
         if input_outcome.is_block:
             llm_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -81,7 +79,7 @@ class ParallelOrchestrator:
             )
 
         completion = await llm_task
-        output_outcome = await self._scan_output(request, policy, completion)
+        output_outcome = await self._gate.scan_output(request, policy, completion)
         if output_outcome.is_block:
             _log.info("parallel_blocked_on_output", turn_id=str(request.turn_id))
             return ResponseAssembler.blocked(
@@ -97,21 +95,4 @@ class ParallelOrchestrator:
             input_outcome=input_outcome,
             output_outcome=output_outcome,
             execution_mode=_MODE,
-        )
-
-    async def _scan_output(
-        self, request: TurnRequest, policy: TenantPolicy, completion: dict
-    ) -> GuardrailOutcome:
-        """Scan the model completion on the output direction."""
-
-        output_ids = policy.enabled_output_ids()
-        if not output_ids:
-            return GuardrailOutcome()
-        text = self._invoker.completion_text(completion)
-        return await self._gate.scan(
-            turn_id=request.turn_id,
-            tenant_id=request.tenant_id,
-            guardrail_ids=output_ids,
-            content=text,
-            direction="output",
         )

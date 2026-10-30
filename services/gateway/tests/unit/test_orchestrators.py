@@ -6,7 +6,13 @@ from uuid import uuid4
 
 import pytest
 
-from arbiter_commons.schemas.policy import ExecutionMode, ExecutionStage, FailMode
+from arbiter_commons.errors import GuardrailError
+from arbiter_commons.schemas.policy import (
+    ExecutionMode,
+    ExecutionStage,
+    FailMode,
+    GuardrailConfig,
+)
 from arbiter_commons.schemas.scan import Verdict
 from arbiter_testing.factories import TenantPolicyFactory
 from arbiter_testing.mocks import MockGuardrailClient, MockLiteLLMClient
@@ -103,3 +109,116 @@ async def test_fail_closed_blocks_when_guardrail_down() -> None:
     orch = build_orchestrator(ExecutionMode.SEQUENTIAL, gate, _invoker())
     response = await orch.execute(_turn(), policy)
     assert response.arbiter.blocked is True
+
+
+def _policy_with_pii_entities(mode: ExecutionMode):
+    """Build a policy whose PII guardrail carries tenant parameters."""
+
+    return TenantPolicyFactory.build(
+        execution_mode=mode,
+        input_guardrails=[
+            GuardrailConfig(
+                guardrail_id="pii-v1",
+                direction=["input"],
+                parameters={"entities": ["EMAIL_ADDRESS"]},
+            )
+        ],
+        output_guardrails=[
+            GuardrailConfig(
+                guardrail_id="content-safety-llamaguard-4",
+                direction=["output"],
+                parameters={"categories": ["S1"]},
+            )
+        ],
+    )
+
+
+@pytest.mark.parametrize("mode", [ExecutionMode.PARALLEL, ExecutionMode.SEQUENTIAL])
+async def test_policy_parameters_and_conversation_reach_the_guardrail(
+    mode: ExecutionMode,
+) -> None:
+    """Regression: tenant scanner parameters were never sent to the guardrail.
+
+    Also checks conversation_id is forwarded so the guardrail can audit the turn.
+    """
+
+    client = MockGuardrailClient()
+    gate = GuardrailGate(client, _breaker(), fail_mode=FailMode.FAIL_CLOSED)
+    turn = _turn()
+    orch = build_orchestrator(mode, gate, _invoker())
+    await orch.execute(turn, _policy_with_pii_entities(mode))
+
+    by_direction = {call["direction"]: call for call in client.calls}
+    assert by_direction["input"]["parameters"] == {
+        "pii-v1": {"entities": ["EMAIL_ADDRESS"]}
+    }
+    assert by_direction["output"]["parameters"] == {
+        "content-safety-llamaguard-4": {"categories": ["S1"]}
+    }
+    assert all(call["conversation_id"] == turn.conversation_id for call in client.calls)
+
+
+@pytest.mark.parametrize("mode", list(ExecutionMode))
+async def test_output_redaction_is_applied_to_the_completion(mode: ExecutionMode) -> None:
+    """Regression: a REDACT output verdict used to return the raw completion."""
+
+    client = MockGuardrailClient(
+        verdicts={"content-safety-llamaguard-4": Verdict.REDACT},
+        redactions={"content-safety-llamaguard-4": "my SSN is [REDACTED]"},
+    )
+    gate = GuardrailGate(client, _breaker(), fail_mode=FailMode.FAIL_CLOSED)
+    invoker = LLMInvoker(MockLiteLLMClient(content="my SSN is 123-45-6789"), _breaker())
+    policy = TenantPolicyFactory.build(execution_mode=mode)
+    if mode is ExecutionMode.CONDITIONAL:
+        policy = policy.model_copy(
+            update={"stages": [ExecutionStage(name="all", guardrail_ids=["pii-v1"])]}
+        )
+    response = await build_orchestrator(mode, gate, invoker).execute(_turn(), policy)
+
+    assert response.arbiter.blocked is False
+    assert response.arbiter.output_verdict is Verdict.REDACT
+    text = response.completion["choices"][0]["message"]["content"]
+    assert text == "my SSN is [REDACTED]"
+
+
+async def test_guardrail_rpc_error_follows_fail_mode() -> None:
+    """Regression: a non transport guardrail error returned a 500.
+
+    It now follows the tenant fail mode like any other guardrail failure.
+    """
+
+    class _BrokenClient:
+        async def scan_batch(self, **kwargs):
+            raise GuardrailError("internal", code="guardrail_rpc_error")
+
+    gate = GuardrailGate(_BrokenClient(), _breaker(), fail_mode=FailMode.FAIL_CLOSED)
+    policy = TenantPolicyFactory.build(execution_mode=ExecutionMode.SEQUENTIAL)
+    response = await build_orchestrator(ExecutionMode.SEQUENTIAL, gate, _invoker()).execute(
+        _turn(), policy
+    )
+    assert response.arbiter.blocked is True
+    assert "GUARDRAIL_UNAVAILABLE_FAIL_CLOSED" in response.arbiter.triggered_rules
+
+
+async def test_conditional_skips_guardrails_disabled_in_policy() -> None:
+    """A stage must not run a guardrail the tenant disabled in input_guardrails."""
+
+    client = MockGuardrailClient()
+    gate = GuardrailGate(client, _breaker(), fail_mode=FailMode.FAIL_CLOSED)
+    policy = TenantPolicyFactory.build(
+        execution_mode=ExecutionMode.CONDITIONAL,
+        input_guardrails=[
+            GuardrailConfig(guardrail_id="pii-v1", enabled=False, direction=["input"]),
+            GuardrailConfig(guardrail_id="jailbreak-promptguard-v2", direction=["input"]),
+        ],
+        stages=[
+            ExecutionStage(
+                name="checks", guardrail_ids=["pii-v1", "jailbreak-promptguard-v2"]
+            )
+        ],
+    )
+    await build_orchestrator(ExecutionMode.CONDITIONAL, gate, _invoker()).execute(
+        _turn(), policy
+    )
+    input_calls = [c for c in client.calls if c["direction"] == "input"]
+    assert input_calls[0]["guardrail_ids"] == ["jailbreak-promptguard-v2"]

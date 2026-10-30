@@ -81,6 +81,9 @@ jobs:
           uv venv
           uv pip install -e ".[dev]"
           uv pip install ../../packages/arbiter-commons ../../packages/arbiter-testing
+          # The gRPC stubs are generated, not committed; some tests import them.
+          uv pip install grpcio-tools
+          uv run python ../../scripts/gen_proto.py
           uv run pytest -q
 
   build:

@@ -33,6 +33,8 @@ class GuardrailSettings(BaseSettings):
 
     # Management service for fire and forget audit events.
     management_base_url: str = Field(default="http://management:8003")
+    # Bearer token for posting audit events. Must match MANAGEMENT_SERVICE_TOKEN.
+    management_service_token: str = Field(default="")
     audit_timeout_seconds: float = Field(default=2.0)
 
     # Policy invalidation pub/sub channel prefix.

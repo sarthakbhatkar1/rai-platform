@@ -37,6 +37,11 @@ spec:
               value: "http://{{ .Release.Name }}-litellm:8002"
             - name: GATEWAY_MANAGEMENT_BASE_URL
               value: "http://{{ .Release.Name }}-management:8003"
+            - name: GATEWAY_MANAGEMENT_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.secretName }}
+                  key: service-token
             - name: GATEWAY_REDIS_URL
               value: {{ .Values.global.redisUrl | quote }}
             - name: GATEWAY_OTLP_ENDPOINT

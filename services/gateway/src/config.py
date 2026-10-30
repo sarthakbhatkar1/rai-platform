@@ -30,6 +30,9 @@ class GatewaySettings(BaseSettings):
     guardrail_grpc_target: str = Field(default="guardrail:50051")
     litellm_base_url: str = Field(default="http://litellm:8002")
     management_base_url: str = Field(default="http://management:8003")
+    # Bearer token for the management service routes the gateway calls. Must
+    # match MANAGEMENT_SERVICE_TOKEN.
+    management_service_token: str = Field(default="")
 
     # Redis for rate limiting and policy invalidation pub/sub.
     redis_url: str = Field(default="redis://redis:6379/0")

@@ -25,10 +25,22 @@ class MockGuardrailClient:
     guardrail id to a verdict for deterministic block and redact scenarios.
     """
 
-    def __init__(self, verdicts: dict[str, Verdict] | None = None) -> None:
-        """Initialize with an optional per guardrail verdict map."""
+    def __init__(
+        self,
+        verdicts: dict[str, Verdict] | None = None,
+        *,
+        redactions: dict[str, str] | None = None,
+    ) -> None:
+        """Initialize with optional per guardrail verdict and redaction maps.
+
+        Args:
+            verdicts: Guardrail id to the verdict it returns.
+            redactions: Guardrail id to the redacted content it returns. Only
+                applied when that guardrail's verdict is REDACT.
+        """
 
         self._verdicts = verdicts or {}
+        self._redactions = redactions or {}
         self.calls: list[dict[str, Any]] = []
 
     async def scan_batch(
@@ -39,6 +51,8 @@ class MockGuardrailClient:
         guardrail_ids: list[str],
         content: str,
         direction: str,
+        parameters: dict[str, dict[str, Any]] | None = None,
+        conversation_id: UUID | None = None,
     ) -> BatchScanResponse:
         """Return a batch response honoring the configured verdict map."""
 
@@ -47,20 +61,26 @@ class MockGuardrailClient:
                 "turn_id": turn_id,
                 "tenant_id": tenant_id,
                 "guardrail_ids": guardrail_ids,
+                "content": content,
                 "direction": direction,
+                "parameters": parameters,
+                "conversation_id": conversation_id,
             }
         )
-        results = [
-            ScannerResult(
-                guardrail_id=gid,
-                verdict=self._verdicts.get(gid, Verdict.PASS),
-                confidence=0.99,
-                triggered_rules=[],
-                redacted_content=None,
-                latency_ms=5,
+        results = []
+        for gid in guardrail_ids:
+            verdict = self._verdicts.get(gid, Verdict.PASS)
+            redacted = self._redactions.get(gid) if verdict is Verdict.REDACT else None
+            results.append(
+                ScannerResult(
+                    guardrail_id=gid,
+                    verdict=verdict,
+                    confidence=0.99,
+                    triggered_rules=[],
+                    redacted_content=redacted,
+                    latency_ms=5,
+                )
             )
-            for gid in guardrail_ids
-        ]
         overall = most_severe([r.verdict for r in results])
         return BatchScanResponse(
             turn_id=turn_id,
@@ -114,13 +134,30 @@ class MockLiteLLMClient:
 class MockManagementClient:
     """Mock management client returning a fixed tenant policy."""
 
-    def __init__(self, policy: TenantPolicy | None = None) -> None:
-        """Initialize with an optional policy to return for any tenant."""
+    def __init__(
+        self,
+        policy: TenantPolicy | None = None,
+        *,
+        valid_keys: dict[str, str] | None = None,
+    ) -> None:
+        """Initialize with an optional policy and set of valid API key hashes.
+
+        Args:
+            policy: Policy returned for any tenant.
+            valid_keys: Key hash to the tenant id it belongs to.
+        """
 
         from arbiter_testing.factories import TenantPolicyFactory
 
         self._policy = policy or TenantPolicyFactory.build()
+        self._valid_keys = valid_keys or {}
         self.calls: list[str] = []
+
+    async def verify_api_key(self, *, tenant_id: str, key_hash: str) -> bool:
+        """Return whether the key hash is registered for that tenant."""
+
+        self.calls.append("verify")
+        return self._valid_keys.get(key_hash) == tenant_id
 
     async def get_policy(self, tenant_id: str) -> TenantPolicy:
         """Return the configured policy with the tenant id substituted."""

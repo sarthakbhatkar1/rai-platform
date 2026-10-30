@@ -16,6 +16,7 @@ import grpc
 from arbiter_commons.logging import get_logger
 from arbiter_commons.schemas.scan import Verdict
 
+from src.audit.emitter import AuditEmitter
 from src.engine.pipeline import ScanPipeline
 
 _log = get_logger(__name__)
@@ -44,6 +45,7 @@ def _load_stubs() -> tuple[object, object] | None:
 async def serve_grpc(
     pipeline: ScanPipeline,
     registry_ready: "callable[[], bool]",
+    emitter: AuditEmitter,
     *,
     host: str,
     port: int,
@@ -53,6 +55,7 @@ async def serve_grpc(
     Args:
         pipeline: The scan pipeline to delegate to.
         registry_ready: Callable returning whether all models are loaded.
+        emitter: Audit emitter. Every scan is audited, as on the REST path.
         host: Bind host.
         port: Bind port.
 
@@ -74,13 +77,21 @@ async def serve_grpc(
             params = {
                 p.guardrail_id: _decode_params(p.parameters_json) for p in request.params
             }
+            direction = _DIRECTION_FROM_PROTO.get(request.direction, "input")
             result = await pipeline.run_batch(
                 turn_id=UUID(request.turn_id),
                 tenant_id=request.tenant_id,
                 guardrail_ids=list(request.guardrail_ids),
                 content=request.content,
-                direction=_DIRECTION_FROM_PROTO.get(request.direction, "input"),
+                direction=direction,
                 parameters=params,
+            )
+            emitter.emit_batch(
+                tenant_id=request.tenant_id,
+                conversation_id=_parse_uuid(request.conversation_id),
+                direction=direction,
+                content=request.content,
+                response=result,
             )
             return pb2.BatchScanResponse(
                 turn_id=str(result.turn_id),
@@ -111,6 +122,18 @@ async def serve_grpc(
     await server.start()
     _log.info("grpc_server_started", host=host, port=port)
     return server
+
+
+def _parse_uuid(value: str) -> UUID | None:
+    """Parse an optional UUID string, returning None when empty or malformed."""
+
+    if not value:
+        return None
+    try:
+        return UUID(value)
+    except ValueError:
+        _log.warning("grpc_conversation_id_invalid")
+        return None
 
 
 def _decode_params(parameters_json: str) -> dict:

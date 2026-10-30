@@ -157,13 +157,19 @@ class TenantService:
             key_hash: The peppered hash presented by the gateway.
 
         Returns:
-            True when an active, unrevoked key matches, False otherwise.
+            True when an unrevoked key matches and its tenant is active, False
+            otherwise. Suspending a tenant therefore cuts off all of its keys.
         """
 
-        stmt = select(ApiKey).where(
-            ApiKey.tenant_id == tenant_id,
-            ApiKey.key_hash == key_hash,
-            ApiKey.revoked_at.is_(None),
+        stmt = (
+            select(ApiKey)
+            .join(Tenant, Tenant.id == ApiKey.tenant_id)
+            .where(
+                ApiKey.tenant_id == tenant_id,
+                ApiKey.key_hash == key_hash,
+                ApiKey.revoked_at.is_(None),
+                Tenant.status == TenantStatus.ACTIVE,
+            )
         )
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none() is not None

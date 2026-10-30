@@ -72,6 +72,7 @@ def _build_app(settings: GatewaySettings) -> FastAPI:
         management_client = ManagementClient(
             settings.management_base_url,
             timeout_seconds=settings.management_timeout_seconds,
+            service_token=settings.management_service_token,
         )
 
         policy_cache = PolicyCache(

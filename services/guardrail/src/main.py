@@ -51,7 +51,9 @@ def _build_app(settings: GuardrailSettings) -> FastAPI:
         redis_client = redis.from_url(settings.redis_url, decode_responses=True)
         cache = ResultCache(redis_client, ttl_seconds=settings.cache_ttl_seconds)
         emitter = AuditEmitter(
-            settings.management_base_url, timeout_seconds=settings.audit_timeout_seconds
+            settings.management_base_url,
+            timeout_seconds=settings.audit_timeout_seconds,
+            service_token=settings.management_service_token,
         )
 
         registry = await build_registry(settings)
@@ -75,6 +77,7 @@ def _build_app(settings: GuardrailSettings) -> FastAPI:
         grpc_server = await serve_grpc(
             pipeline,
             registry.all_loaded,
+            emitter,
             host=settings.host,
             port=settings.grpc_port,
         )
