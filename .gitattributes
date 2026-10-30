@@ -1,0 +1,5 @@
+# Keep LF line endings in the repo and working tree on every OS. Scripts and
+# configs run inside Linux containers, where CRLF breaks shell and YAML parsing.
+* text=auto eol=lf
+*.png binary
+*.jpg binary

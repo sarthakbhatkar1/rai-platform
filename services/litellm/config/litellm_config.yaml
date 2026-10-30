@@ -1,0 +1,42 @@
+# LiteLLM proxy configuration for VanLLM.
+#
+# This service is a dumb proxy. It has no tenant awareness and no guardrail logic.
+# It routes model requests, applies provider fallbacks, load balances across
+# deployments, and emits OpenTelemetry spans via the custom logger.
+#
+# Secrets are never stored here. Every api_key and endpoint references an
+# environment variable using the os.environ/ prefix that LiteLLM resolves at
+# load time.
+
+include:
+  - model_list.yaml
+
+litellm_settings:
+  # Route to the next fallback when a deployment errors or times out.
+  num_retries: 2
+  request_timeout: 30
+  drop_params: true
+  # Custom logger injects OTEL spans for every call.
+  callbacks: ["proxy.custom_logger.otel_logger"]
+  # Named fallback chains referenced by router_settings.
+  fallbacks:
+    - gpt-4o: ["gpt-4o-azure", "claude-3-5-sonnet"]
+    - gpt-4o-mini: ["gpt-4o-mini-azure"]
+
+router_settings:
+  routing_strategy: simple-shuffle
+  # Spread load across deployments that share a model name.
+  enable_loadbalancing: true
+  # Re-route on these provider error classes.
+  allowed_fails: 3
+  cooldown_time: 30
+
+general_settings:
+  # Production mitigation: restart the worker before memory creep degrades it.
+  # See docs/adr/004-litellm-risk-mitigations.md.
+  max_requests_before_restart: 10000
+  # Health endpoint used by the Kubernetes readiness probe.
+  health_check_interval: 60
+  # The master key is read from the environment, never hardcoded.
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/LITELLM_DATABASE_URL

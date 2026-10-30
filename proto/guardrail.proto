@@ -1,0 +1,82 @@
+// Guardrail scanning service contract used on the gateway to guardrail hot path.
+//
+// This is the single source of truth for the gRPC interface. Both the guardrail
+// server and the gateway client generate stubs from this file via scripts/gen_proto.
+// Field numbers are stable and must never be reused.
+
+syntax = "proto3";
+
+package vanllm.guardrail.v1;
+
+option go_package = "github.com/vanllm/guardrail/v1;guardrailv1";
+
+// Verdict mirrors vanllm_commons.schemas.scan.Verdict.
+enum Verdict {
+  VERDICT_UNSPECIFIED = 0;
+  PASS = 1;
+  FLAG = 2;
+  REDACT = 3;
+  BLOCK = 4;
+}
+
+// Direction of the scanned content relative to the model.
+enum Direction {
+  DIRECTION_UNSPECIFIED = 0;
+  INPUT = 1;
+  OUTPUT = 2;
+}
+
+// Per guardrail parameter override, carried as a JSON encoded string so tenant
+// specific scanner parameters do not require proto changes.
+message GuardrailParams {
+  string guardrail_id = 1;
+  string parameters_json = 2;
+}
+
+// Batch scan request: many guardrail ids against one piece of content.
+message BatchScanRequest {
+  string turn_id = 1;
+  string tenant_id = 2;
+  repeated string guardrail_ids = 3;
+  string content = 4;
+  Direction direction = 5;
+  repeated GuardrailParams params = 6;
+  // Conversation this turn belongs to, used to correlate audit events. Empty
+  // when the caller has no conversation context.
+  string conversation_id = 7;
+}
+
+// Result for a single guardrail id.
+message ScannerResult {
+  string guardrail_id = 1;
+  Verdict verdict = 2;
+  double confidence = 3;
+  repeated string triggered_rules = 4;
+  string redacted_content = 5;
+  bool has_redacted_content = 6;
+  int32 latency_ms = 7;
+}
+
+// Aggregated batch scan response.
+message BatchScanResponse {
+  string turn_id = 1;
+  repeated ScannerResult results = 2;
+  Verdict overall_verdict = 3;
+  int32 total_latency_ms = 4;
+}
+
+// Health probe request and response for gRPC level readiness checks.
+message HealthCheckRequest {}
+
+message HealthCheckResponse {
+  bool serving = 1;
+}
+
+// GuardrailService runs guardrail scanners and returns aggregated verdicts.
+service GuardrailService {
+  // ScanBatch runs the requested guardrails in parallel and aggregates results.
+  rpc ScanBatch(BatchScanRequest) returns (BatchScanResponse);
+
+  // Check reports whether the service is ready to serve scans.
+  rpc Check(HealthCheckRequest) returns (HealthCheckResponse);
+}

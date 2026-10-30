@@ -1,0 +1,21 @@
+apiVersion: v2
+name: observability
+description: Grafana, Prometheus, Loki, and Jaeger stack with VanLLM dashboards.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+
+# Community stacks provide the backends. Run helm dependency build before install.
+dependencies:
+  - name: kube-prometheus-stack
+    version: "58.x"
+    repository: https://prometheus-community.github.io/helm-charts
+    condition: kube-prometheus-stack.enabled
+  - name: loki
+    version: "6.x"
+    repository: https://grafana.github.io/helm-charts
+    condition: loki.enabled
+  - name: jaeger
+    version: "3.x"
+    repository: https://jaegertracing.github.io/helm-charts
+    condition: jaeger.enabled

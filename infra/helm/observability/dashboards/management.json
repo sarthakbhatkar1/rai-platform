@@ -1,0 +1,52 @@
+{
+  "uid": "vanllm-management",
+  "title": "VanLLM Management",
+  "tags": ["vanllm", "management"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Policy update frequency",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": "Prometheus",
+      "targets": [
+        { "expr": "sum(rate(vanllm_policy_writes_total{job=\"management\"}[15m])) by (tenant_id)", "legendFormat": "{{tenant_id}}" }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Audit write lag (queue depth)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": "Prometheus",
+      "targets": [
+        { "expr": "vanllm_audit_queue_depth{job=\"management\"}", "legendFormat": "queued" }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Audit flush rate",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "datasource": "Prometheus",
+      "targets": [
+        { "expr": "sum(rate(vanllm_audit_events_flushed_total{job=\"management\"}[5m]))", "legendFormat": "events/s" }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "API latency P99",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "datasource": "Prometheus",
+      "targets": [
+        { "expr": "histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket{job=\"management\"}[5m])) by (le))", "legendFormat": "p99" }
+      ]
+    }
+  ]
+}

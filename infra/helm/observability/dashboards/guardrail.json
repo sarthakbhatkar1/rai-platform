@@ -1,0 +1,52 @@
+{
+  "uid": "vanllm-guardrail",
+  "title": "VanLLM Guardrail",
+  "tags": ["vanllm", "guardrail"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Scanner hit rate per guardrail id",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": "Prometheus",
+      "targets": [
+        { "expr": "sum(rate(vanllm_scanner_runs_total{job=\"guardrail\"}[5m])) by (guardrail_id)", "legendFormat": "{{guardrail_id}}" }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Model inference latency P99",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": "Prometheus",
+      "targets": [
+        { "expr": "histogram_quantile(0.99, sum(rate(vanllm_scanner_latency_seconds_bucket{job=\"guardrail\"}[5m])) by (le, guardrail_id))", "legendFormat": "{{guardrail_id}}" }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Cache hit ratio",
+      "type": "stat",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "datasource": "Prometheus",
+      "targets": [
+        { "expr": "sum(rate(vanllm_scan_cache_hits_total{job=\"guardrail\"}[5m])) / sum(rate(vanllm_scan_requests_total{job=\"guardrail\"}[5m]))", "legendFormat": "hit ratio" }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Verdict distribution",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "datasource": "Prometheus",
+      "targets": [
+        { "expr": "sum(rate(vanllm_verdict_total{job=\"guardrail\"}[5m])) by (verdict)", "legendFormat": "{{verdict}}" }
+      ]
+    }
+  ]
+}

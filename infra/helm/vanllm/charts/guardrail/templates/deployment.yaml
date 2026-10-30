@@ -1,0 +1,75 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "guardrail.fullname" . }}
+  labels:
+    {{- include "guardrail.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "guardrail.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "guardrail.labels" . | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "{{ .Values.service.httpPort }}"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      {{- if .Values.gpu.enabled }}
+      tolerations:
+        - key: {{ .Values.gpu.tolerationKey }}
+          operator: Exists
+          effect: NoSchedule
+      {{- end }}
+      containers:
+        - name: guardrail
+          image: {{ include "guardrail.image" . }}
+          imagePullPolicy: {{ .Values.global.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.httpPort }}
+            - name: grpc
+              containerPort: {{ .Values.service.grpcPort }}
+          env:
+            - name: GUARDRAIL_REDIS_URL
+              value: {{ .Values.global.redisUrl | quote }}
+            - name: GUARDRAIL_MANAGEMENT_BASE_URL
+              value: "http://{{ .Release.Name }}-management:8003"
+            - name: GUARDRAIL_MANAGEMENT_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.secretName }}
+                  key: service-token
+            - name: GUARDRAIL_OTLP_ENDPOINT
+              value: {{ .Values.global.otlpEndpoint | quote }}
+            - name: GUARDRAIL_STUB_MODELS
+              value: {{ .Values.stubModels | quote }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          startupProbe:
+            httpGet:
+              path: /health/startup
+              port: http
+            # Models can take minutes to load, so allow a long startup window.
+            failureThreshold: 60
+            periodSeconds: 10

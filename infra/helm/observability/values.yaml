@@ -1,0 +1,50 @@
+# Observability stack values. Dashboards are provisioned as ConfigMaps that the
+# Grafana sidecar discovers via the grafana_dashboard label.
+
+kube-prometheus-stack:
+  enabled: true
+  grafana:
+    enabled: true
+    sidecar:
+      dashboards:
+        enabled: true
+        label: grafana_dashboard
+    additionalDataSources:
+      - name: Loki
+        type: loki
+        url: http://loki-gateway.observability
+        access: proxy
+      - name: Jaeger
+        type: jaeger
+        url: http://jaeger-query.observability:16686
+        access: proxy
+  prometheus:
+    prometheusSpec:
+      retention: 15d
+      # Scrape any pod that sets the prometheus.io/scrape annotation.
+      additionalScrapeConfigsSecret: {}
+
+loki:
+  enabled: true
+  deploymentMode: SingleBinary
+  singleBinary:
+    replicas: 1
+  loki:
+    auth_enabled: false
+    commonConfig:
+      replication_factor: 1
+    storage:
+      type: filesystem
+
+jaeger:
+  enabled: true
+  allInOne:
+    enabled: true
+  collector:
+    service:
+      otlp:
+        grpc:
+          port: 4317
+
+dashboards:
+  enabled: true

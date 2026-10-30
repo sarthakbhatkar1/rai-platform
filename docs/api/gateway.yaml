@@ -1,0 +1,231 @@
+openapi: 3.1.0
+info:
+  title: VanLLM Gateway API
+  version: 0.1.0
+  description: >
+    External entrypoint for guarded LLM completions. Authenticated with an API
+    key header and a tenant header. Every response carries vanllm metadata
+    describing the guardrail decision.
+servers:
+  - url: https://api.vanllm.example.com
+    description: Production
+  - url: http://localhost:8000
+    description: Local
+security:
+  - ApiKeyAuth: []
+    TenantHeader: []
+paths:
+  /v1/chat:
+    post:
+      summary: OpenAI compatible chat completion with guardrails
+      operationId: chat
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatRequest"
+      responses:
+        "200":
+          description: Guarded completion or block decision
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/TenantMismatch"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/complete:
+    post:
+      summary: Raw completion with guardrails
+      operationId: complete
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CompleteRequest"
+      responses:
+        "200":
+          description: Guarded completion or block decision
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/TenantMismatch"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /health/live:
+    get:
+      summary: Liveness probe
+      operationId: healthLive
+      security: []
+      responses:
+        "200":
+          description: Process is alive
+  /health/ready:
+    get:
+      summary: Readiness probe
+      operationId: healthReady
+      security: []
+      responses:
+        "200":
+          description: Ready to serve
+        "503":
+          description: Not ready
+  /metrics:
+    get:
+      summary: Prometheus metrics
+      operationId: metrics
+      security: []
+      responses:
+        "200":
+          description: Metrics exposition
+          content:
+            text/plain: {}
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: x-vanllm-key
+    TenantHeader:
+      type: apiKey
+      in: header
+      name: x-vanllm-tenant
+  responses:
+    Unauthorized:
+      description: Missing or invalid credentials
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TenantMismatch:
+      description: >
+        The body tenant_id differs from the tenant the API key was verified for
+        (the x-vanllm-tenant header). Error code tenant_mismatch.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    RateLimited:
+      description: Tenant rate limit exceeded
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unavailable:
+      description: A required upstream dependency is unavailable
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Message:
+      type: object
+      required: [role, content]
+      properties:
+        role:
+          type: string
+        content:
+          type: string
+    ChatRequest:
+      type: object
+      required: [tenant_id, conversation_id, turn_id, messages]
+      properties:
+        tenant_id:
+          type: string
+        conversation_id:
+          type: string
+          format: uuid
+        turn_id:
+          type: string
+          format: uuid
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/Message"
+        model:
+          type: [string, "null"]
+        metadata:
+          type: object
+    CompleteRequest:
+      type: object
+      required: [tenant_id, conversation_id, turn_id, prompt]
+      properties:
+        tenant_id:
+          type: string
+        conversation_id:
+          type: string
+          format: uuid
+        turn_id:
+          type: string
+          format: uuid
+        prompt:
+          type: string
+        model:
+          type: [string, "null"]
+        metadata:
+          type: object
+    VanLLMMeta:
+      type: object
+      required: [turn_id, blocked, input_verdict, execution_mode, scan_latency_ms]
+      properties:
+        turn_id:
+          type: string
+          format: uuid
+        blocked:
+          type: boolean
+        input_verdict:
+          $ref: "#/components/schemas/Verdict"
+        output_verdict:
+          oneOf:
+            - $ref: "#/components/schemas/Verdict"
+            - type: "null"
+        triggered_rules:
+          type: array
+          items:
+            type: string
+        execution_mode:
+          type: string
+        scan_latency_ms:
+          type: integer
+    ChatResponse:
+      type: object
+      required: [vanllm]
+      properties:
+        vanllm:
+          $ref: "#/components/schemas/VanLLMMeta"
+        completion:
+          type: [object, "null"]
+        message:
+          type: [string, "null"]
+    Verdict:
+      type: string
+      enum: [PASS, FLAG, REDACT, BLOCK]
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+        message:
+          type: string

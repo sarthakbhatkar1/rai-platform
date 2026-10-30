@@ -1,0 +1,432 @@
+openapi: 3.1.0
+info:
+  title: VanLLM Management API
+  version: 0.1.0
+  description: >
+    Control plane for tenants, API keys, immutable versioned policies, guardrail
+    configuration, the model registry, and the audit log. Every route except
+    health requires a bearer token. The admin token (MANAGEMENT_ADMIN_TOKEN)
+    grants all routes. The service token (MANAGEMENT_SERVICE_TOKEN) grants only
+    POST /v1/auth/verify, GET /v1/tenants/{tenant_id}/policy, and
+    POST /v1/audit/events. A missing token returns 401; a token not allowed for
+    the route returns 403.
+security:
+  - bearerAuth: []
+servers:
+  - url: http://localhost:8003
+    description: Local
+paths:
+  /v1/tenants:
+    post:
+      summary: Create a tenant
+      operationId: createTenant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTenantRequest"
+      responses:
+        "201":
+          description: Tenant created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Tenant"
+        "409":
+          description: Tenant already exists
+  /v1/tenants/{tenant_id}:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+    get:
+      summary: Get a tenant
+      operationId: getTenant
+      responses:
+        "200":
+          description: Tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Tenant"
+        "404":
+          description: Not found
+    put:
+      summary: Update a tenant status
+      operationId: updateTenant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [active, suspended]
+      responses:
+        "200":
+          description: Updated tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Tenant"
+  /v1/tenants/{tenant_id}/keys:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+    post:
+      summary: Provision an API key
+      operationId: createApiKey
+      responses:
+        "201":
+          description: New key, plaintext shown once
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [key_id, api_key]
+                properties:
+                  key_id:
+                    type: string
+                    format: uuid
+                  api_key:
+                    type: string
+  /v1/tenants/{tenant_id}/keys/{key_id}:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - name: key_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      summary: Revoke an API key
+      operationId: revokeApiKey
+      responses:
+        "204":
+          description: Revoked
+  /v1/tenants/{tenant_id}/policy:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+    post:
+      summary: Create a new policy version
+      operationId: createPolicy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [policy]
+              properties:
+                policy:
+                  $ref: "#/components/schemas/TenantPolicy"
+      responses:
+        "201":
+          description: New active version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PolicyVersion"
+    get:
+      summary: Get the active policy
+      operationId: getActivePolicy
+      responses:
+        "200":
+          description: Active policy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TenantPolicy"
+        "404":
+          description: No active policy
+  /v1/tenants/{tenant_id}/policy/versions:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+    get:
+      summary: List policy versions
+      operationId: listPolicyVersions
+      responses:
+        "200":
+          description: Version history
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PolicyVersion"
+  /v1/tenants/{tenant_id}/policy/rollback:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+    post:
+      summary: Roll back to an existing version
+      operationId: rollbackPolicy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target_version]
+              properties:
+                target_version:
+                  type: integer
+                  minimum: 1
+      responses:
+        "200":
+          description: New active version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PolicyVersion"
+  /v1/guardrails:
+    get:
+      summary: List guardrail configurations
+      operationId: listGuardrails
+      responses:
+        "200":
+          description: Guardrails
+    post:
+      summary: Register a guardrail configuration
+      operationId: createGuardrail
+      responses:
+        "201":
+          description: Created
+  /v1/guardrails/{guardrail_id}:
+    parameters:
+      - name: guardrail_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: Get a guardrail configuration
+      operationId: getGuardrail
+      responses:
+        "200":
+          description: Guardrail
+        "404":
+          description: Not found
+  /v1/models:
+    get:
+      summary: List models
+      operationId: listModels
+      responses:
+        "200":
+          description: Models
+    post:
+      summary: Register a model
+      operationId: createModel
+      responses:
+        "201":
+          description: Created
+  /v1/models/{model_id}:
+    parameters:
+      - name: model_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      summary: Delete a model
+      operationId: deleteModel
+      responses:
+        "204":
+          description: Deleted
+  /v1/audit:
+    get:
+      summary: Query the audit log
+      operationId: queryAudit
+      parameters:
+        - name: tenant_id
+          in: query
+          schema:
+            type: string
+        - name: start
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: end
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: verdict
+          in: query
+          schema:
+            type: string
+            enum: [PASS, FLAG, REDACT, BLOCK]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 100
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Audit events
+  /v1/audit/events:
+    post:
+      summary: Ingest an audit event (fire and forget)
+      operationId: ingestAuditEvent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuditEvent"
+      responses:
+        "202":
+          description: Accepted for background persistence
+  /v1/auth/verify:
+    post:
+      summary: Verify a hashed API key
+      operationId: verifyKey
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_id, key_hash]
+              properties:
+                tenant_id:
+                  type: string
+                key_hash:
+                  type: string
+      responses:
+        "200":
+          description: Validity result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  valid:
+                    type: boolean
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    TenantId:
+      name: tenant_id
+      in: path
+      required: true
+      schema:
+        type: string
+  schemas:
+    Tenant:
+      type: object
+      properties:
+        tenant_id:
+          type: string
+        name:
+          type: string
+        status:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    CreateTenantRequest:
+      type: object
+      required: [tenant_id, name]
+      properties:
+        tenant_id:
+          type: string
+        name:
+          type: string
+    PolicyVersion:
+      type: object
+      properties:
+        version:
+          type: integer
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+    Verdict:
+      type: string
+      enum: [PASS, FLAG, REDACT, BLOCK]
+    GuardrailConfig:
+      type: object
+      properties:
+        guardrail_id:
+          type: string
+        enabled:
+          type: boolean
+        direction:
+          type: array
+          items:
+            type: string
+        parameters:
+          type: object
+    TenantPolicy:
+      type: object
+      required: [tenant_id, version]
+      properties:
+        tenant_id:
+          type: string
+        version:
+          type: integer
+        execution_mode:
+          type: string
+          enum: [parallel, sequential, conditional]
+        input_guardrails:
+          type: array
+          items:
+            $ref: "#/components/schemas/GuardrailConfig"
+        output_guardrails:
+          type: array
+          items:
+            $ref: "#/components/schemas/GuardrailConfig"
+        stages:
+          type: array
+          items:
+            type: object
+        fail_mode:
+          type: string
+          enum: [fail_open, fail_closed]
+        rate_limit:
+          type: object
+        default_model:
+          type: string
+    AuditEvent:
+      type: object
+      required: [tenant_id, conversation_id, turn_id, direction, verdict, content_hash, latency_ms]
+      properties:
+        tenant_id:
+          type: string
+        conversation_id:
+          type: string
+          format: uuid
+        turn_id:
+          type: string
+          format: uuid
+        direction:
+          type: string
+          enum: [input, output]
+        verdict:
+          $ref: "#/components/schemas/Verdict"
+        triggered_rules:
+          type: array
+          items:
+            type: string
+        content_hash:
+          type: string
+        latency_ms:
+          type: integer
+        trace_id:
+          type: [string, "null"]
+        created_at:
+          type: string
+          format: date-time

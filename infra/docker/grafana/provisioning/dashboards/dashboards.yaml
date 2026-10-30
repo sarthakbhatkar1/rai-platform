@@ -1,0 +1,13 @@
+# Grafana dashboard provider. Loads JSON dashboards mounted from the
+# observability chart dashboards directory.
+apiVersion: 1
+
+providers:
+  - name: vanllm
+    orgId: 1
+    folder: VanLLM
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /var/lib/grafana/dashboards

@@ -1,0 +1,31 @@
+# Prometheus scrape configuration for the local VanLLM stack.
+# Each service exposes /metrics on its HTTP port.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: gateway
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["gateway:8000"]
+
+  - job_name: guardrail
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["guardrail:8001"]
+
+  - job_name: management
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["management:8003"]
+
+  - job_name: litellm
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["litellm:8002"]
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
