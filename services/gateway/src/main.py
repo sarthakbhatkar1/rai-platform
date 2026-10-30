@@ -60,10 +60,19 @@ def _build_app(settings: GatewaySettings) -> FastAPI:
 
         log.info("gateway_starting", service=settings.service_name)
 
+        if not settings.guardrail_service_token or not settings.management_service_token:
+            # Without them every scan and key check would be rejected, so fail
+            # loudly at startup rather than degrade every request.
+            raise RuntimeError(
+                "GATEWAY_GUARDRAIL_SERVICE_TOKEN and GATEWAY_MANAGEMENT_SERVICE_TOKEN "
+                "must both be set"
+            )
+
         redis_client = redis.from_url(settings.redis_url, decode_responses=True)
         guardrail_client = GuardrailClient(
             settings.guardrail_grpc_target,
             timeout_seconds=settings.guardrail_timeout_seconds,
+            service_token=settings.guardrail_service_token,
         )
         litellm_client = LiteLLMClient(
             settings.litellm_base_url,

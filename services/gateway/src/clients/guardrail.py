@@ -12,6 +12,7 @@ from uuid import UUID
 
 import grpc
 
+from vanllm_commons.auth import authorization_value
 from vanllm_commons.errors import GuardrailError, UpstreamUnavailableError
 from vanllm_commons.logging import get_logger
 from vanllm_commons.schemas.scan import (
@@ -22,9 +23,10 @@ from vanllm_commons.schemas.scan import (
 
 _log = get_logger(__name__)
 
-# Proto enum integer to shared Verdict mapping.
+# Proto enum integer to shared Verdict mapping. VERDICT_UNSPECIFIED (0) is also
+# what an unset field decodes to, so it fails closed rather than passing.
 _PROTO_TO_VERDICT = {
-    0: Verdict.PASS,
+    0: Verdict.BLOCK,
     1: Verdict.PASS,
     2: Verdict.FLAG,
     3: Verdict.REDACT,
@@ -36,16 +38,18 @@ _DIRECTION_TO_PROTO = {"input": 1, "output": 2}
 class GuardrailClient:
     """Async gRPC client for the guardrail scan service."""
 
-    def __init__(self, target: str, *, timeout_seconds: float) -> None:
+    def __init__(self, target: str, *, timeout_seconds: float, service_token: str) -> None:
         """Initialize the client and open a channel.
 
         Args:
             target: gRPC target host:port, e.g. guardrail:50051.
             timeout_seconds: Per call deadline.
+            service_token: Bearer token the guardrail service requires.
         """
 
         self._target = target
         self._timeout = timeout_seconds
+        self._metadata = (("authorization", authorization_value(service_token)),)
         self._channel: grpc.aio.Channel | None = None
         self._stub: object | None = None
         self._pb2: object | None = None
@@ -116,7 +120,9 @@ class GuardrailClient:
             conversation_id=str(conversation_id) if conversation_id else "",
         )
         try:
-            response = await self._stub.ScanBatch(request, timeout=self._timeout)
+            response = await self._stub.ScanBatch(
+                request, timeout=self._timeout, metadata=self._metadata
+            )
         except grpc.aio.AioRpcError as exc:
             if exc.code() in (
                 grpc.StatusCode.UNAVAILABLE,
@@ -124,6 +130,16 @@ class GuardrailClient:
             ):
                 raise UpstreamUnavailableError(
                     f"guardrail unavailable: {exc.details()}", target="guardrail"
+                ) from exc
+            if exc.code() is grpc.StatusCode.UNAUTHENTICATED:
+                # A configuration error, not an outage: every scan will fail and
+                # fail open tenants will go unscanned. Make it impossible to miss.
+                _log.error(
+                    "guardrail_auth_rejected",
+                    hint="GATEWAY_GUARDRAIL_SERVICE_TOKEN must match GUARDRAIL_SERVICE_TOKEN",
+                )
+                raise GuardrailError(
+                    "guardrail rejected the service token", code="guardrail_auth_failed"
                 ) from exc
             raise GuardrailError(
                 f"guardrail scan failed: {exc.details()}", code="guardrail_rpc_error"

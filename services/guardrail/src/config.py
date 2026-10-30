@@ -27,6 +27,11 @@ class GuardrailSettings(BaseSettings):
     grpc_port: int = Field(default=50051)
     log_level: str = Field(default="INFO")
 
+    # Bearer token callers must present to run scans, over gRPC and REST. The
+    # gateway sends it as GATEWAY_GUARDRAIL_SERVICE_TOKEN. Required; the service
+    # refuses to start without it.
+    service_token: str = Field(default="")
+
     # Redis for idempotency caching.
     redis_url: str = Field(default="redis://redis:6379/0")
     cache_ttl_seconds: int = Field(default=300)

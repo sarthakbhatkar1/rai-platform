@@ -8,28 +8,15 @@ declares one of these dependencies explicitly, and a test enforces that.
 
 from __future__ import annotations
 
-import hmac
-
 from fastapi import Depends, HTTPException, Request
 
-_BEARER_PREFIX = "bearer "
+from vanllm_commons.auth import bearer_token, token_matches
 
 
 def _presented_token(request: Request) -> str | None:
     """Return the bearer token from the Authorization header, if any."""
 
-    header = request.headers.get("authorization", "")
-    if not header.lower().startswith(_BEARER_PREFIX):
-        return None
-    return header[len(_BEARER_PREFIX):].strip() or None
-
-
-def _matches(presented: str, expected: str) -> bool:
-    """Compare tokens in constant time, never matching an empty expected token."""
-
-    return bool(expected) and hmac.compare_digest(
-        presented.encode("utf-8"), expected.encode("utf-8")
-    )
+    return bearer_token(request.headers.get("authorization"))
 
 
 def _reject(presented: str | None) -> HTTPException:
@@ -53,7 +40,7 @@ async def require_admin(request: Request) -> None:
 
     settings = request.app.state.settings
     presented = _presented_token(request)
-    if presented is None or not _matches(presented, settings.admin_token):
+    if not token_matches(presented, settings.admin_token):
         raise _reject(presented)
 
 
@@ -66,9 +53,9 @@ async def require_service(request: Request) -> None:
 
     settings = request.app.state.settings
     presented = _presented_token(request)
-    if presented is None or not (
-        _matches(presented, settings.service_token)
-        or _matches(presented, settings.admin_token)
+    if not (
+        token_matches(presented, settings.service_token)
+        or token_matches(presented, settings.admin_token)
     ):
         raise _reject(presented)
 

@@ -48,6 +48,11 @@ def _build_app(settings: GuardrailSettings) -> FastAPI:
 
         log.info("guardrail_starting", service=settings.service_name)
 
+        if not settings.service_token:
+            # Refuse to expose scans, and the audit writes they trigger, to
+            # unauthenticated callers.
+            raise RuntimeError("GUARDRAIL_SERVICE_TOKEN must be set")
+
         redis_client = redis.from_url(settings.redis_url, decode_responses=True)
         cache = ResultCache(redis_client, ttl_seconds=settings.cache_ttl_seconds)
         emitter = AuditEmitter(
@@ -80,6 +85,7 @@ def _build_app(settings: GuardrailSettings) -> FastAPI:
             emitter,
             host=settings.host,
             port=settings.grpc_port,
+            service_token=settings.service_token,
         )
 
         log.info("guardrail_ready")

@@ -28,6 +28,8 @@ class GatewaySettings(BaseSettings):
 
     # Downstream dependencies.
     guardrail_grpc_target: str = Field(default="guardrail:50051")
+    # Bearer token sent on every guardrail scan. Must match GUARDRAIL_SERVICE_TOKEN.
+    guardrail_service_token: str = Field(default="")
     litellm_base_url: str = Field(default="http://litellm:8002")
     management_base_url: str = Field(default="http://management:8003")
     # Bearer token for the management service routes the gateway calls. Must
