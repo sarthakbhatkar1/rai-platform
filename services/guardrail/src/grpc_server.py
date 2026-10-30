@@ -17,6 +17,7 @@ from vanllm_commons.logging import get_logger
 from vanllm_commons.schemas.scan import Verdict
 
 from src.audit.emitter import AuditEmitter
+from src.auth import ServiceTokenInterceptor
 from src.engine.pipeline import ScanPipeline
 
 _log = get_logger(__name__)
@@ -49,6 +50,7 @@ async def serve_grpc(
     *,
     host: str,
     port: int,
+    service_token: str,
 ) -> grpc.aio.Server | None:
     """Start the async gRPC server bound to the given host and port.
 
@@ -58,6 +60,7 @@ async def serve_grpc(
         emitter: Audit emitter. Every scan is audited, as on the REST path.
         host: Bind host.
         port: Bind port.
+        service_token: Bearer token required on every scan call.
 
     Returns:
         The started gRPC server, or None when stubs are unavailable.
@@ -116,7 +119,7 @@ async def serve_grpc(
 
             return pb2.HealthCheckResponse(serving=registry_ready())
 
-    server = grpc.aio.server()
+    server = grpc.aio.server(interceptors=[ServiceTokenInterceptor(service_token)])
     pb2_grpc.add_GuardrailServiceServicer_to_server(_Servicer(), server)
     server.add_insecure_port(f"{host}:{port}")
     await server.start()

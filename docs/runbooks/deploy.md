@@ -42,9 +42,10 @@ kubectl create secret generic vanllm-secrets -n vanllm \
   --from-literal=anthropic-api-key="$ANTHROPIC_API_KEY"
 ```
 
-The management service will not start without `admin-token` and `service-token`.
-Keep the admin token for operators; the gateway and guardrail only receive the
-service token.
+The management, guardrail, and gateway services will not start without their
+tokens. Keep the admin token for operators. The gateway and guardrail only
+receive the service token, which also authenticates every gateway to guardrail
+scan call.
 
 ## 4. Install the observability stack
 

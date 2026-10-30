@@ -4,7 +4,9 @@ info:
   version: 0.1.0
   description: >
     Internal scanner executor. The hot path is gRPC (see proto/guardrail.proto);
-    this REST surface mirrors it for testing and as a fallback.
+    this REST surface mirrors it for testing and as a fallback. Scan routes,
+    and the gRPC ScanBatch method, require the service token
+    (GUARDRAIL_SERVICE_TOKEN) as a bearer token; health and metrics are public.
 servers:
   - url: http://localhost:8001
     description: Local
@@ -13,6 +15,8 @@ paths:
     post:
       summary: Run a batch of guardrails in parallel
       operationId: scanBatch
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -26,10 +30,16 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BatchScanResponse"
+        "401":
+          description: Missing bearer token
+        "403":
+          description: Wrong service token
   /scan/single:
     post:
       summary: Run a single guardrail
       operationId: scanSingle
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -43,6 +53,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ScanResult"
+        "401":
+          description: Missing bearer token
+        "403":
+          description: Wrong service token
   /health/live:
     get:
       summary: Liveness probe
@@ -78,6 +92,10 @@ paths:
           content:
             text/plain: {}
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
   schemas:
     Direction:
       type: string

@@ -142,6 +142,7 @@ services:
       GUARDRAIL_REDIS_URL: redis://redis:6379/0
       GUARDRAIL_MANAGEMENT_BASE_URL: http://management:8003
       GUARDRAIL_MANAGEMENT_SERVICE_TOKEN: ${VANLLM_SERVICE_TOKEN:-local-service-token}
+      GUARDRAIL_SERVICE_TOKEN: ${VANLLM_SERVICE_TOKEN:-local-service-token}
       GUARDRAIL_OTLP_ENDPOINT: http://jaeger:4317
       GUARDRAIL_STUB_MODELS: ${GUARDRAIL_STUB_MODELS:-true}
     ports:
@@ -164,6 +165,7 @@ services:
       dockerfile: services/gateway/Dockerfile
     environment:
       GATEWAY_GUARDRAIL_GRPC_TARGET: guardrail:50051
+      GATEWAY_GUARDRAIL_SERVICE_TOKEN: ${VANLLM_SERVICE_TOKEN:-local-service-token}
       GATEWAY_LITELLM_BASE_URL: http://litellm:8002
       GATEWAY_MANAGEMENT_BASE_URL: http://management:8003
       GATEWAY_MANAGEMENT_SERVICE_TOKEN: ${VANLLM_SERVICE_TOKEN:-local-service-token}

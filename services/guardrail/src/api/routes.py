@@ -17,11 +17,14 @@ from src.api.schemas import (
     HealthResponse,
     SingleScanHTTPRequest,
 )
+from src.auth import SERVICE
 
 router = APIRouter()
 
 
-@router.post("/scan/batch", response_model=BatchScanResponse, tags=["scan"])
+@router.post(
+    "/scan/batch", response_model=BatchScanResponse, tags=["scan"], dependencies=SERVICE
+)
 async def scan_batch(request: Request, body: BatchScanHTTPRequest) -> BatchScanResponse:
     """Run a batch of guardrails in parallel and emit an audit event.
 
@@ -55,7 +58,9 @@ async def scan_batch(request: Request, body: BatchScanHTTPRequest) -> BatchScanR
     return response
 
 
-@router.post("/scan/single", response_model=ScanResult, tags=["scan"])
+@router.post(
+    "/scan/single", response_model=ScanResult, tags=["scan"], dependencies=SERVICE
+)
 async def scan_single(request: Request, body: SingleScanHTTPRequest) -> ScanResult:
     """Run a single guardrail for testing and debugging.
 

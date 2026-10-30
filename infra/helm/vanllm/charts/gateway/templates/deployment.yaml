@@ -31,6 +31,11 @@ spec:
             - name: http
               containerPort: {{ .Values.service.port }}
           env:
+            - name: GATEWAY_GUARDRAIL_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.secretName }}
+                  key: service-token
             - name: GATEWAY_GUARDRAIL_GRPC_TARGET
               value: "{{ .Release.Name }}-guardrail:50051"
             - name: GATEWAY_LITELLM_BASE_URL
