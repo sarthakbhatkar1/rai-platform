@@ -25,9 +25,11 @@ A blocked request raises `openai.BadRequestError` with code
 `content_policy_violation`.
 
 Streaming (`stream=True`) works too. The reply is held back and released in
-windows of about 256 characters (`GATEWAY_STREAM_WINDOW_CHARS`), each scanned
-with the text before it (`GATEWAY_STREAM_CONTEXT_CHARS`), so PII is redacted
-even when it arrives split across events. A window that is blocked ends the
+scanned windows, each scanned with the text before it
+(`GATEWAY_STREAM_CONTEXT_CHARS`), so PII is redacted even when it arrives split
+across events. The first window is small, 64 characters
+(`GATEWAY_STREAM_FIRST_WINDOW_CHARS`), so text starts flowing quickly; the
+windows then double up to 256 (`GATEWAY_STREAM_WINDOW_CHARS`). A window that is blocked ends the
 stream, and the SDK raises `openai.APIError`. See `src/streaming.rs`.
 
 API keys can be scoped to some models and given their own rate limits, within

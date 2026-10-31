@@ -39,6 +39,9 @@ pub struct Settings {
     /// Streamed replies are released in windows of about this many
     /// characters, each scanned before it is sent.
     pub stream_window_chars: usize,
+    /// The first window of a reply, smaller so the first text arrives sooner.
+    /// Each window after it doubles, up to `stream_window_chars`.
+    pub stream_first_window_chars: usize,
     /// How much already released text each window is scanned with, so
     /// something spanning a window boundary is still seen whole.
     pub stream_context_chars: usize,
@@ -104,6 +107,11 @@ impl Settings {
             ),
 
             stream_window_chars: env.parse("STREAM_WINDOW_CHARS", 256, "positive integer")?,
+            stream_first_window_chars: env.parse(
+                "STREAM_FIRST_WINDOW_CHARS",
+                64,
+                "positive integer",
+            )?,
             stream_context_chars: env.parse("STREAM_CONTEXT_CHARS", 128, "integer")?,
 
             usage_flush_interval: env.seconds("USAGE_FLUSH_INTERVAL_SECONDS", 1.0)?,
@@ -117,6 +125,10 @@ impl Settings {
         settings.require_tokens()?;
         for (name, value) in [
             ("GATEWAY_STREAM_WINDOW_CHARS", settings.stream_window_chars),
+            (
+                "GATEWAY_STREAM_FIRST_WINDOW_CHARS",
+                settings.stream_first_window_chars,
+            ),
             ("GATEWAY_USAGE_QUEUE_SIZE", settings.usage_queue_size),
         ] {
             if value == 0 {
