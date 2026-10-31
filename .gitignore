@@ -30,3 +30,6 @@ infra/helm/**/Chart.lock
 
 # Rust build output
 **/target/
+
+# Benchmark results; commit a chosen run under docs/benchmarks/ instead.
+bench/results/

@@ -6,6 +6,12 @@ description = "VanLLM gateway data plane, in Rust (see docs/adr/005-rust-gateway
 license = "Apache-2.0"
 publish = false
 
+# Benchmark tools (bench/README.md). Built only when asked for, never into the
+# image; the load generator's own tests run with cargo test.
+[[example]]
+name = "bench_load"
+test = true
+
 [dependencies]
 axum = "0.8.9"
 futures = "0.3.34"
