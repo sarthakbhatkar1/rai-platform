@@ -85,6 +85,8 @@ Each control lists the test that fails if it regresses.
 | Expired keys fail verification; an expiry must be in the future and is stored in UTC | `test_an_expired_key_stops_verifying`, `test_an_expiry_in_another_timezone_is_stored_in_utc` |
 | A key limited to some models cannot use others, including the policy's default model | `a_scoped_key_may_only_use_its_models`, `the_policy_default_model_is_checked_against_the_key_scope_too` |
 | A scoped key is only valid for a gateway that enforces scopes, so the Python gateway refuses it rather than ignoring its limits | `test_a_scoped_key_is_only_valid_for_a_gateway_that_enforces_scopes` |
+| A used up budget refuses requests before the model is called; with a budget, unpriced models are refused, so spend cannot escape it | `a_used_up_budget_refuses_requests_without_calling_the_model`, `with_a_budget_an_unpriced_model_is_refused` |
+| A tenant's budget binds every one of its keys, on any gateway | `test_a_tenant_budget_applies_to_every_key_of_the_tenant` |
 | A management write (suspending a tenant, revoking a key) is committed before the API reports success | `test_suspension_is_committed_when_the_response_arrives`, `test_every_route_commits_before_responding` |
 | Every management route requires the admin or the service token; a test fails if a new route forgets | `test_every_route_except_health_requires_a_role` |
 | Guardrail scans (gRPC and REST) require the service token | `test_scan_without_valid_token_is_rejected_and_not_audited`, `test_scan_routes_require_the_service_token` |

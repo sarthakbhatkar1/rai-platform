@@ -5,10 +5,11 @@ plaintext exactly once at creation; only the peppered hash is stored. Key
 verification compares the stored hash and checks revocation, expiry, and the
 tenant's status.
 
-A key may be scoped to some models and given its own rate limits. Those are
-enforced by the gateway, so a scoped key is only valid for a caller that says
-it enforces scopes; a gateway that does not know about scopes cannot be used
-to get around them.
+A key may be scoped to some models and given its own rate limits and budget,
+and a tenant may have a budget. Those are enforced by the gateway, so such a
+key (or any key of such a tenant) is only valid for a caller that says it
+enforces scopes; a gateway that does not know about scopes cannot be used to
+get around them.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import hashlib
 import secrets
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import or_, select
@@ -25,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vanllm_commons.errors import VanLLMError
 from vanllm_commons.logging import get_logger
 
-from src.db.models import ApiKey, Tenant, TenantStatus
+from src.db.models import ApiKey, BudgetPeriod, Tenant, TenantStatus
 
 _log = get_logger(__name__)
 
@@ -44,8 +46,32 @@ class ApiKeyNotFoundError(VanLLMError):
 
 # The scope fields an update may change.
 _SCOPE_FIELDS = frozenset(
-    {"name", "allowed_models", "requests_per_minute", "tokens_per_minute", "expires_at"}
+    {
+        "name",
+        "allowed_models",
+        "requests_per_minute",
+        "tokens_per_minute",
+        "expires_at",
+        "budget_usd",
+        "budget_period",
+    }
 )
+
+
+def _set_budget(
+    owner: ApiKey | Tenant, changes: dict[str, Any]
+) -> None:
+    """Apply budget changes: a budget without a period is monthly, and
+    removing the budget removes its period."""
+
+    if "budget_usd" in changes:
+        owner.budget_usd = changes["budget_usd"]
+    if changes.get("budget_period") is not None:
+        owner.budget_period = BudgetPeriod(changes["budget_period"]).value
+    if owner.budget_usd is None:
+        owner.budget_period = None
+    elif owner.budget_period is None:
+        owner.budget_period = BudgetPeriod.MONTH.value
 
 
 def _future_expiry(expires_at: datetime | None) -> datetime | None:
@@ -144,6 +170,35 @@ class TenantService:
         _log.info("tenant_status_updated", tenant_id=tenant_id, status=status.value)
         return tenant
 
+    async def update_budget(
+        self,
+        tenant_id: str,
+        *,
+        budget_usd: Decimal | None,
+        budget_period: str | None = None,
+    ) -> Tenant:
+        """Set or remove a tenant's budget. Applies to its next request.
+
+        Args:
+            tenant_id: The tenant to update.
+            budget_usd: The budget, or None to remove it.
+            budget_period: A BudgetPeriod value; monthly when not given.
+
+        Returns:
+            The updated tenant row.
+        """
+
+        tenant = await self.get_tenant(tenant_id)
+        _set_budget(tenant, {"budget_usd": budget_usd, "budget_period": budget_period})
+        await self._session.flush()
+        _log.info(
+            "tenant_budget_updated",
+            tenant_id=tenant_id,
+            budget_usd=None if budget_usd is None else str(budget_usd),
+            budget_period=tenant.budget_period,
+        )
+        return tenant
+
     async def create_api_key(
         self,
         tenant_id: str,
@@ -153,6 +208,8 @@ class TenantService:
         requests_per_minute: int = 0,
         tokens_per_minute: int = 0,
         expires_at: datetime | None = None,
+        budget_usd: Decimal | None = None,
+        budget_period: str | None = None,
     ) -> tuple[ApiKey, str]:
         """Provision a new API key for a tenant, optionally scoped.
 
@@ -163,6 +220,8 @@ class TenantService:
             requests_per_minute: Per key limit within the tenant's, 0 for none.
             tokens_per_minute: Per key limit within the tenant's, 0 for none.
             expires_at: When the key stops working, None for never.
+            budget_usd: A spend limit within the tenant's, None for none.
+            budget_period: A BudgetPeriod value; monthly when not given.
 
         Returns:
             A tuple of the stored key row and the plaintext key. The plaintext is
@@ -181,6 +240,7 @@ class TenantService:
             tokens_per_minute=tokens_per_minute,
             expires_at=_future_expiry(expires_at),
         )
+        _set_budget(key, {"budget_usd": budget_usd, "budget_period": budget_period})
         self._session.add(key)
         await self._session.flush()
         _log.info(
@@ -263,8 +323,13 @@ class TenantService:
         for field in ("requests_per_minute", "tokens_per_minute"):
             if field in changes and changes[field] is None:
                 changes[field] = 0
+        budget: dict[str, Any] = {
+            f: changes.pop(f) for f in ("budget_usd", "budget_period") if f in changes
+        }
         for field, value in changes.items():
             setattr(key, field, value)
+        _set_budget(key, budget)
+        changes.update(budget)
         await self._session.flush()
         _log.info(
             "api_key_updated",
@@ -331,13 +396,14 @@ class TenantService:
         """Find the one key a hash identifies, if it may be used.
 
         A key is usable when it is not revoked, has not expired, its tenant is
-        active, and, if it is scoped, the caller enforces scopes. Keys are 256
+        active, and, if it is scoped or its tenant has a budget, the caller
+        enforces scopes. Keys are 256
         bit random, so a hash identifies at most one key; if two keys ever
         shared a hash, which was meant would be unknowable, so neither is used.
         """
 
         stmt = (
-            select(ApiKey)
+            select(ApiKey, Tenant)
             .join(Tenant, Tenant.id == ApiKey.tenant_id)
             .where(
                 ApiKey.key_hash == key_hash,
@@ -349,11 +415,11 @@ class TenantService:
         )
         if tenant_id is not None:
             stmt = stmt.where(ApiKey.tenant_id == tenant_id)
-        keys = (await self._session.execute(stmt)).scalars().all()
-        if len(keys) != 1:
+        found = (await self._session.execute(stmt)).all()
+        if len(found) != 1:
             return None
-        key = keys[0]
-        if key.is_scoped() and not enforces_scopes:
+        key, tenant = found[0]
+        if (key.is_scoped() or tenant.budget_usd is not None) and not enforces_scopes:
             _log.warning(
                 "scoped_key_refused",
                 tenant_id=key.tenant_id,

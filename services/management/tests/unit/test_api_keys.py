@@ -73,6 +73,8 @@ async def test_a_key_created_without_a_body_has_no_scope(client) -> None:
         "allowed_models": [],
         "requests_per_minute": 0,
         "tokens_per_minute": 0,
+        "budgets": [],
+        "priced_models": None,
     }
     for enforces in (False, True):
         assert await _verify(client, body["api_key"], enforces_scopes=enforces) == {
@@ -115,6 +117,8 @@ async def test_a_scoped_key_is_only_valid_for_a_gateway_that_enforces_scopes(cli
         "allowed_models": ["gpt-4o-mini", "claude-haiku"],
         "requests_per_minute": 5,
         "tokens_per_minute": 0,
+        "budgets": [],
+        "priced_models": None,
     }
     resolved = await _resolve(client, raw, enforces_scopes=True)
     assert resolved["tenant_id"] == "t1"

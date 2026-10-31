@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -21,12 +21,23 @@ class CreateTenantRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
 
 
+# A USD amount, to a billionth of a dollar.
+Usd = Annotated[Decimal, Field(ge=0, max_digits=20, decimal_places=9)]
+BudgetPeriodName = Literal["day", "week", "month", "total"]
+
+
 class UpdateTenantRequest(BaseModel):
-    """Request body to update a tenant status."""
+    """Request body to update a tenant. Fields left out are unchanged."""
 
     model_config = ConfigDict(extra="forbid")
 
-    status: str = Field(..., description="active or suspended.")
+    status: Literal["active", "suspended"] | None = None
+    budget_usd: Usd | None = Field(
+        default=None, description="A spend limit in USD; null removes it."
+    )
+    budget_period: BudgetPeriodName | None = Field(
+        default=None, description="When the budget starts over, in UTC; month by default."
+    )
 
 
 class TenantResponse(BaseModel):
@@ -38,6 +49,8 @@ class TenantResponse(BaseModel):
     name: str
     status: str
     created_at: datetime
+    budget_usd: Decimal | None = None
+    budget_period: str | None = None
 
 
 ModelName = Annotated[str, Field(min_length=1, max_length=128)]
@@ -66,6 +79,12 @@ class CreateApiKeyRequest(BaseModel):
     expires_at: AwareDatetime | None = Field(
         default=None, description="When the key stops working; must be in the future."
     )
+    budget_usd: Usd | None = Field(
+        default=None, description="A spend limit in USD within the tenant's; none by default."
+    )
+    budget_period: BudgetPeriodName | None = Field(
+        default=None, description="When the budget starts over, in UTC; month by default."
+    )
 
 
 class UpdateApiKeyRequest(BaseModel):
@@ -80,6 +99,8 @@ class UpdateApiKeyRequest(BaseModel):
     expires_at: AwareDatetime | None = Field(
         default=None, description="Null removes the expiry; a time must be in the future."
     )
+    budget_usd: Usd | None = Field(default=None, description="Null removes the budget.")
+    budget_period: BudgetPeriodName | None = None
 
 
 class ApiKeyResponse(BaseModel):
@@ -95,6 +116,8 @@ class ApiKeyResponse(BaseModel):
     created_at: datetime
     expires_at: datetime | None
     revoked_at: datetime | None
+    budget_usd: Decimal | None
+    budget_period: str | None
 
 
 class CreateApiKeyResponse(ApiKeyResponse):
@@ -128,6 +151,19 @@ class ResolveKeyRequest(BaseModel):
     )
 
 
+class BudgetState(BaseModel):
+    """One budget a request must respect, and how much of it is spent."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    subject: Literal["key", "tenant"]
+    limit_usd: Decimal
+    spent_usd: Decimal
+    period: str
+    resets_at: datetime | None
+    exceeded: bool = Field(..., description="Spent is at or over the limit.")
+
+
 class KeyScope(BaseModel):
     """What a gateway must enforce for a valid key."""
 
@@ -137,6 +173,14 @@ class KeyScope(BaseModel):
     allowed_models: list[str]
     requests_per_minute: int
     tokens_per_minute: int
+    budgets: list[BudgetState] = Field(
+        default_factory=list, description="The key's and its tenant's budgets, if any."
+    )
+    priced_models: list[str] | None = Field(
+        default=None,
+        description="With a budget, the models with a price; others cannot be counted "
+        "against the budget, so the gateway refuses them.",
+    )
 
 
 class ResolveKeyResponse(BaseModel):

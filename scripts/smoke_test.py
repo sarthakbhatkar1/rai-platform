@@ -146,6 +146,7 @@ class Smoke:
         if self.args.openai:
             self.openai_sdk()
             self.usage()
+            self.budgets()
         self.scoped_keys()
         self.audit()
         self.policy_reload()
@@ -488,6 +489,57 @@ class Smoke:
             and Decimal(row.get("cost_usd", "0")) == expected,
             str(row),
         )
+
+    def budgets(self) -> None:
+        """A key whose budget real usage uses up, and a model with no price."""
+
+        import openai  # noqa: PLC0415 - only needed with --openai
+
+        model = f"{self.tenant}-budget-model"
+        price = {"input_usd_per_mtok": "1", "output_usd_per_mtok": "1"}
+        self.management.put(f"/v1/prices/{model}", json=price, headers=self.admin)
+        try:
+            # A millionth of a dollar: one priced request uses it up.
+            r = self.management.post(
+                f"/v1/tenants/{self.tenant}/keys",
+                json={"name": "budget", "budget_usd": "0.000001"},
+                headers=self.admin,
+            )
+            self.check("key with a budget created", r.status_code == 201, r.text[:200])
+            if r.status_code != 201:
+                return
+            client = self.openai_client(api_key=r.json()["api_key"])
+            messages = [{"role": "user", "content": "spend my budget"}]
+
+            def ask(name: str) -> str:
+                try:
+                    client.chat.completions.create(model=name, messages=messages)
+                except openai.APIStatusError as exc:
+                    return f"{type(exc).__name__} {exc.code}"
+                return "ok"
+
+            self.check("OpenAI SDK: a key with budget left gets a reply", ask(model) == "ok")
+            outcome = ""
+
+            def refused() -> bool:
+                nonlocal outcome
+                outcome = ask(model)
+                return outcome == "RateLimitError budget_exceeded"
+
+            # Spend reaches management after the gateway's next delivery.
+            self.check(
+                "OpenAI SDK: a used up budget raises RateLimitError budget_exceeded",
+                self.eventually(refused, 10),
+                outcome,
+            )
+            unpriced = ask(f"{self.tenant}-unpriced-model")
+            self.check(
+                "OpenAI SDK: with a budget, a model with no price raises PermissionDeniedError",
+                unpriced == "PermissionDeniedError model_not_priced",
+                unpriced,
+            )
+        finally:
+            self.management.delete(f"/v1/prices/{model}", headers=self.admin)
 
     def scoped_keys(self) -> None:
         """A key limited to one model and two requests a minute."""

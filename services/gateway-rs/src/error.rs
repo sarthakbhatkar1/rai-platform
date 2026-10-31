@@ -20,6 +20,10 @@ pub enum GatewayError {
         message: String,
         retry_after_seconds: u64,
     },
+    /// A key's or tenant's budget is used up. Not worth retrying until the
+    /// budget starts over, so there is no Retry-After.
+    #[error("{message}")]
+    BudgetExceeded { message: String },
     /// A dependency could not be reached or answered with an error.
     #[error("{message}")]
     UpstreamUnavailable {
@@ -59,6 +63,7 @@ impl GatewayError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::RateLimited { .. } => "rate_limited",
+            Self::BudgetExceeded { .. } => "budget_exceeded",
             Self::UpstreamUnavailable { .. } | Self::UpstreamRejected { .. } => {
                 "upstream_unavailable"
             }
@@ -85,6 +90,7 @@ impl GatewayError {
                 retry_after_seconds,
                 ..
             } => (StatusCode::TOO_MANY_REQUESTS, Some(*retry_after_seconds)),
+            Self::BudgetExceeded { .. } => (StatusCode::TOO_MANY_REQUESTS, None),
             Self::UpstreamUnavailable {
                 retry_after_seconds,
                 ..
@@ -115,6 +121,9 @@ pub fn error_response(status: StatusCode, code: &str, message: &str) -> Response
 /// `{"error": {"message", "type", "param", "code"}}`.
 pub fn openai_error_response(status: StatusCode, code: &str, message: &str) -> Response {
     let kind = match status {
+        // OpenAI's type for spend that is used up; clients treat it as not
+        // worth retrying, unlike a rate limit.
+        StatusCode::TOO_MANY_REQUESTS if code == "budget_exceeded" => "insufficient_quota",
         StatusCode::UNAUTHORIZED => "authentication_error",
         StatusCode::FORBIDDEN => "permission_error",
         StatusCode::NOT_FOUND => "not_found_error",

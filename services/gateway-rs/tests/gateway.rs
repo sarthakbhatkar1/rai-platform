@@ -1676,3 +1676,88 @@ async fn usage_is_passed_on_after_the_text() {
     assert!(usage_at > last_text_at);
     assert!(streamed.done());
 }
+
+// Budgets ---------------------------------------------------------------------
+
+fn budget_scope(exceeded: bool, subject: &str, priced: &[&str]) -> Value {
+    json!({
+        "key_id": KEY_ID,
+        "allowed_models": [],
+        "requests_per_minute": 0,
+        "tokens_per_minute": 0,
+        "budgets": [{
+            "subject": subject,
+            "limit_usd": "10.000000000",
+            "spent_usd": if exceeded { "10.000000000" } else { "9.990000000" },
+            "period": "month",
+            "resets_at": "2026-11-01T00:00:00Z",
+            "exceeded": exceeded
+        }],
+        "priced_models": priced
+    })
+}
+
+#[tokio::test]
+async fn a_used_up_budget_refuses_requests_without_calling_the_model() {
+    let stack = Stack::start(base_policy()).await;
+    stack.scope_key(budget_scope(true, "key", &["gpt-test"]));
+    let (status, headers, body) = stack
+        .openai(Some(SCOPED_KEY), openai_body(user("hi")))
+        .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    // OpenAI's type for spend that is used up, which clients do not retry.
+    assert_eq!(body["error"]["type"], "insufficient_quota");
+    assert_eq!(body["error"]["code"], "budget_exceeded");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("API key's monthly budget of $10 is used up")
+            && message.contains("2026-11-01"),
+        "{message}"
+    );
+    assert!(headers.get("retry-after").is_none());
+    assert!(stack.model_saw().is_empty());
+    assert!(stack.usage(0).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_budget_with_room_left_lets_requests_through() {
+    let stack = Stack::start(base_policy()).await;
+    stack.scope_key(budget_scope(false, "key", &["gpt-test"]));
+    let (status, _, body) = stack
+        .openai(Some(SCOPED_KEY), openai_body(user("hi")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn a_used_up_tenant_budget_refuses_the_vanllm_api_too() {
+    let stack = Stack::start(base_policy()).await;
+    stack.scope_key(budget_scope(true, "tenant", &["mock-model"]));
+    let (status, headers, body) = stack
+        .post("/v1/chat", Some(SCOPED_KEY), chat_body("t1", user("hi")))
+        .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["error"], "budget_exceeded");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("the tenant's monthly budget of $10"),
+        "{body}"
+    );
+    assert!(headers.get("retry-after").is_none());
+    assert!(stack.model_saw().is_empty());
+}
+
+#[tokio::test]
+async fn with_a_budget_an_unpriced_model_is_refused() {
+    let stack = Stack::start(base_policy()).await;
+    stack.scope_key(budget_scope(false, "key", &["other-model"]));
+    let (status, _, body) = stack
+        .openai(Some(SCOPED_KEY), openai_body(user("hi")))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["type"], "permission_error");
+    assert_eq!(body["error"]["code"], "model_not_priced");
+    assert!(stack.model_saw().is_empty());
+}
