@@ -209,7 +209,7 @@ make benchmark   # locust load test against the local gateway
 
 ## Contributing
 
-1. Branch from main. Keep changes scoped to one service or package where possible.
+1. Branch from master. Keep changes scoped to one service or package where possible.
 2. Every public function and class needs a docstring and type hints. No em dashes
    anywhere, including comments and strings.
 3. Run make lint and make test before opening a pull request. CI runs the same.
@@ -217,6 +217,13 @@ make benchmark   # locust load test against the local gateway
 5. New cross service fields go in vanllm-commons so producers and consumers stay
    in lockstep.
 6. Architectural changes get an ADR in docs/adr.
+
+## Security
+
+[docs/security/threat-model.md](docs/security/threat-model.md) describes what
+VanLLM protects, the controls in place, the known gaps, and the rules a
+deployment must follow to be safe. Read it before deploying anywhere beyond your
+own machine; in particular, never run stub models in production.
 
 ## License
 
