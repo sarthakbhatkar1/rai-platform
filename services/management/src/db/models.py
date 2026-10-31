@@ -36,6 +36,10 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 # for tests and the single container deployment.
 _JSON = JSON().with_variant(JSONB(), "postgresql")
 
+# USD amounts: up to 99,999,999,999 dollars, to a billionth of a dollar, so
+# the cost of a single token at any real price is never rounded to zero.
+_USD = Numeric(20, 9)
+
 
 def _utcnow() -> datetime:
     """Return the current UTC time as a timezone aware datetime."""
@@ -54,8 +58,18 @@ class TenantStatus(enum.StrEnum):
     SUSPENDED = "suspended"
 
 
+class BudgetPeriod(enum.StrEnum):
+    """How often a budget starts over, in UTC: each day, each week (from
+    Monday), each calendar month, or never."""
+
+    DAY = "day"
+    WEEK = "week"
+    MONTH = "month"
+    TOTAL = "total"
+
+
 class Tenant(Base):
-    """A tenant of the platform."""
+    """A tenant of the platform, optionally with a spend budget in USD."""
 
     __tablename__ = "tenants"
 
@@ -75,6 +89,9 @@ class Tenant(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
+    # None means no budget. The period is a BudgetPeriod value.
+    budget_usd: Mapped[Decimal | None] = mapped_column(_USD, nullable=True)
+    budget_period: Mapped[str | None] = mapped_column(String(8), nullable=True)
 
 
 class ApiKey(Base):
@@ -101,6 +118,9 @@ class ApiKey(Base):
     # Zero means no limit beyond the tenant's.
     requests_per_minute: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     tokens_per_minute: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # None means no budget beyond the tenant's. The period is a BudgetPeriod.
+    budget_usd: Mapped[Decimal | None] = mapped_column(_USD, nullable=True)
+    budget_period: Mapped[str | None] = mapped_column(String(8), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
@@ -114,8 +134,11 @@ class ApiKey(Base):
     def is_scoped(self) -> bool:
         """Whether the gateway has limits to enforce for this key."""
 
-        return bool(self.allowed_models) or self.requests_per_minute > 0 or (
-            self.tokens_per_minute > 0
+        return (
+            bool(self.allowed_models)
+            or self.requests_per_minute > 0
+            or self.tokens_per_minute > 0
+            or self.budget_usd is not None
         )
 
 
@@ -213,10 +236,6 @@ class AuditEventRow(Base):
     )
 
 
-# USD amounts: up to 99,999,999,999 dollars, to a billionth of a dollar, so
-# the cost of a single token at any real price is never rounded to zero.
-_USD = Numeric(20, 9)
-
 
 class ModelPrice(Base):
     """What a model costs, set by an admin, in USD per million tokens.
@@ -271,3 +290,20 @@ class UsageEventRow(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
+
+
+class SpendDaily(Base):
+    """What a key or a tenant spent on one UTC day, for budgets.
+
+    Kept up to date in the same transaction that records usage, so a budget
+    is checked against a few rows rather than every usage event. Only priced
+    usage adds to it.
+    """
+
+    __tablename__ = "spend_daily"
+
+    # "key" (subject_id is the key id) or "tenant" (the tenant id).
+    subject_kind: Mapped[str] = mapped_column(String(8), primary_key=True)
+    subject_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    usage_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    cost_usd: Mapped[Decimal] = mapped_column(_USD, nullable=False)

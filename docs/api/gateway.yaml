@@ -115,13 +115,17 @@ paths:
         "403":
           description: >
             The API key may not use the requested model (code
-            model_not_allowed).
+            model_not_allowed), or the key or its tenant has a budget and the
+            model has no price (code model_not_priced).
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/OpenAIError"
         "429":
-          description: The tenant's or the API key's rate limit is exceeded
+          description: >
+            The tenant's or the API key's rate limit is exceeded (type
+            rate_limit_error, with Retry-After), or a budget is used up (code
+            budget_exceeded, type insufficient_quota, no Retry-After).
           headers:
             Retry-After:
               schema:

@@ -6,7 +6,8 @@ stored with it, so a later price change does not rewrite history. A model
 without a price is still recorded, with no cost.
 
 The gateway retries a batch it could not deliver, so events carry an id it
-chose, and an event already stored is skipped.
+chose, and an event already stored is skipped. Recording also adds to the
+daily spend totals that budgets are checked against.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from vanllm_commons.errors import VanLLMError
 from vanllm_commons.logging import get_logger
 
 from src.db.models import ModelPrice, UsageEventRow
+from src.services.budget_service import add_spend, spend_changes
 
 _log = get_logger(__name__)
 
@@ -166,22 +168,29 @@ class UsageService:
         new = [event for event in unique if event.event_id not in stored]
         prices = await self._prices({event.model for event in new})
         today = datetime.now(UTC).date()
-        for event in new:
-            self._session.add(
-                UsageEventRow(
-                    event_id=event.event_id,
-                    tenant_id=event.tenant_id,
-                    key_id=event.key_id,
-                    turn_id=event.turn_id,
-                    model=event.model,
-                    prompt_tokens=event.prompt_tokens,
-                    completion_tokens=event.completion_tokens,
-                    estimated=event.estimated,
-                    cost_usd=cost_of(event, prices.get(event.model)),
-                    usage_date=today,
-                )
+        rows = [
+            UsageEventRow(
+                event_id=event.event_id,
+                tenant_id=event.tenant_id,
+                key_id=event.key_id,
+                turn_id=event.turn_id,
+                model=event.model,
+                prompt_tokens=event.prompt_tokens,
+                completion_tokens=event.completion_tokens,
+                estimated=event.estimated,
+                cost_usd=cost_of(event, prices.get(event.model)),
+                usage_date=today,
             )
+            for event in new
+        ]
+        self._session.add_all(rows)
         await self._session.flush()
+        # Budgets read these totals; same transaction, so they never disagree
+        # with the events.
+        await add_spend(
+            self._session,
+            spend_changes((r.tenant_id, r.key_id, r.usage_date, r.cost_usd) for r in rows),
+        )
         duplicates = len(events) - len(new)
         if duplicates:
             _log.info("usage_duplicates_skipped", count=duplicates)

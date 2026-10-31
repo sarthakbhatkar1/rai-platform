@@ -57,6 +57,11 @@ curl "http://localhost:8003/v1/usage?tenant_id=acme&group_by=key,day" \
   -H "Authorization: Bearer $MANAGEMENT_ADMIN_TOKEN"
 ```
 
+Keys and tenants can have a budget in USD per day, week, month, or all
+time (`"budget_usd": "25", "budget_period": "month"` on a key, or `PUT
+/v1/tenants/{id}`). Once it is used up, requests raise
+`openai.RateLimitError` with code `budget_exceeded` until it resets.
+
 Events go to management in batches (`GATEWAY_USAGE_FLUSH_INTERVAL_SECONDS`,
 `GATEWAY_USAGE_QUEUE_SIZE`); any that cannot be delivered are counted in
 `vanllm_usage_dropped_total`. See ADR 005, milestone 5, and `src/usage.rs`.

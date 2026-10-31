@@ -49,8 +49,8 @@ pub static GUARDRAIL_DEGRADED: LazyLock<IntCounterVec> = LazyLock::new(|| {
 pub static RATE_LIMITED: LazyLock<IntCounterVec> = LazyLock::new(|| {
     register_int_counter_vec!(
         "vanllm_rate_limited_total",
-        "Requests rejected by a rate limit, by limit: rpm and tpm for the tenant's, \
-         key_rpm and key_tpm for the API key's.",
+        "Requests rejected by a rate limit or budget, by limit: rpm and tpm for the \
+         tenant's, key_rpm and key_tpm for the API key's, key_budget and tenant_budget.",
         &["limit"]
     )
     .expect("metric registers once")

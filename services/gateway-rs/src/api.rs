@@ -34,7 +34,7 @@ use crate::clients::guardrail::Verdict;
 use crate::clients::llm::{Message, Passthrough, message_text};
 use crate::clients::management::{KeyScope, ManagementClient, VerifiedKey};
 use crate::error::{GatewayError, error_response, openai_error_response};
-use crate::metrics::{self, AUTH_FAILURES};
+use crate::metrics::{self, AUTH_FAILURES, RATE_LIMITED};
 use crate::orchestrator::{self, ChatResponse, Dependencies, StreamTurn, TurnRequest, VanllmMeta};
 use crate::policy::TenantPolicy;
 use crate::policy_cache::PolicyCache;
@@ -430,12 +430,12 @@ async fn handle_turn(
 }
 
 /// Resolve the tenant's policy, fill in its default model when the request
-/// names none, check the key may use that model, and charge the key's and
-/// the tenant's rate limits.
+/// names none, check the key may use that model and has budget left, and
+/// charge the key's and the tenant's rate limits.
 ///
-/// The model is checked first, so a refused request uses up no limit. The
-/// key's limits are charged before the tenant's, so a key over its own limit
-/// does not use up its tenant's.
+/// The model and the budgets are checked first, so a refused request uses
+/// up no limit. The key's limits are charged before the tenant's, so a key
+/// over its own limit does not use up its tenant's.
 async fn prepare_turn(
     state: &AppState,
     turn: &mut TurnRequest,
@@ -452,6 +452,28 @@ async fn prepare_turn(
         return Err(GatewayError::Forbidden {
             code: "model_not_allowed",
             message: format!("this API key may not use model {}", turn.model),
+        });
+    }
+    if !scope.can_price(&turn.model) {
+        AUTH_FAILURES.with_label_values(&["model_not_priced"]).inc();
+        return Err(GatewayError::Forbidden {
+            code: "model_not_priced",
+            message: format!(
+                "model {} has no price, so its use cannot be counted against a budget",
+                turn.model
+            ),
+        });
+    }
+    if let Some(budget) = scope.exceeded_budget() {
+        let label = if budget.subject == "tenant" {
+            "tenant_budget"
+        } else {
+            "key_budget"
+        };
+        RATE_LIMITED.with_label_values(&[label]).inc();
+        tracing::warn!(tenant_id = %turn.tenant_id, subject = %budget.subject, "budget_exceeded");
+        return Err(GatewayError::BudgetExceeded {
+            message: budget.refusal(),
         });
     }
     let limiter = &state.rate_limiter;

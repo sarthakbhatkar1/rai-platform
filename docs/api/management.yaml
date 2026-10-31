@@ -52,7 +52,10 @@ paths:
         "404":
           description: Not found
     put:
-      summary: Update a tenant status
+      summary: Update a tenant's status or budget
+      description: >
+        Fields left out are unchanged. A tenant's budget binds all its keys;
+        they are then only valid for gateways that enforce scopes.
       operationId: updateTenant
       requestBody:
         required: true
@@ -60,11 +63,18 @@ paths:
           application/json:
             schema:
               type: object
-              required: [status]
+              additionalProperties: false
               properties:
                 status:
                   type: string
                   enum: [active, suspended]
+                budget_usd:
+                  allOf:
+                    - $ref: "#/components/schemas/Usd"
+                  nullable: true
+                  description: A spend limit in USD; null removes it.
+                budget_period:
+                  $ref: "#/components/schemas/BudgetPeriod"
       responses:
         "200":
           description: Updated tenant
@@ -692,6 +702,13 @@ components:
           format: date-time
           nullable: true
           description: When the key stops working. Needs a timezone; must be in the future.
+        budget_usd:
+          allOf:
+            - $ref: "#/components/schemas/Usd"
+          nullable: true
+          description: A spend limit within the tenant's; null for none.
+        budget_period:
+          $ref: "#/components/schemas/BudgetPeriod"
     ApiKey:
       type: object
       properties:
@@ -720,6 +737,39 @@ components:
           type: string
           format: date-time
           nullable: true
+        budget_usd:
+          allOf:
+            - $ref: "#/components/schemas/Usd"
+          nullable: true
+        budget_period:
+          type: string
+          nullable: true
+    BudgetPeriod:
+      type: string
+      enum: [day, week, month, total]
+      nullable: true
+      description: >
+        When a budget starts over, in UTC: each day, each week from Monday,
+        each calendar month (the default), or never.
+    BudgetState:
+      type: object
+      properties:
+        subject:
+          type: string
+          enum: [key, tenant]
+        limit_usd:
+          $ref: "#/components/schemas/Usd"
+        spent_usd:
+          $ref: "#/components/schemas/Usd"
+        period:
+          type: string
+        resets_at:
+          type: string
+          format: date-time
+          nullable: true
+        exceeded:
+          type: boolean
+          description: Spent is at or over the limit; the gateway refuses requests.
     EnforcesScopes:
       type: boolean
       default: false
@@ -743,6 +793,18 @@ components:
           type: integer
         tokens_per_minute:
           type: integer
+        budgets:
+          type: array
+          items:
+            $ref: "#/components/schemas/BudgetState"
+        priced_models:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: >
+            With a budget, the models that have a price; the gateway refuses
+            others, since their use could not be counted.
     Tenant:
       type: object
       properties:
@@ -755,6 +817,13 @@ components:
         created_at:
           type: string
           format: date-time
+        budget_usd:
+          allOf:
+            - $ref: "#/components/schemas/Usd"
+          nullable: true
+        budget_period:
+          type: string
+          nullable: true
     CreateTenantRequest:
       type: object
       required: [tenant_id, name]

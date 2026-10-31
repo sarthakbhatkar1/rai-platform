@@ -27,11 +27,80 @@ pub struct KeyScope {
     pub requests_per_minute: u64,
     #[serde(default)]
     pub tokens_per_minute: u64,
+    /// The key's and its tenant's budgets, where they have one.
+    #[serde(default)]
+    pub budgets: Vec<BudgetState>,
+    /// With a budget, the models that have a price. Use of any other model
+    /// could not be counted against the budget, so it is refused.
+    #[serde(default)]
+    pub priced_models: Option<Vec<String>>,
+}
+
+/// One budget and how much of it is spent. Management decides whether it is
+/// used up, in exact decimals; the amounts are only for the message.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct BudgetState {
+    /// "key" or "tenant".
+    pub subject: String,
+    /// USD as a decimal string.
+    pub limit_usd: String,
+    pub spent_usd: String,
+    pub period: String,
+    pub resets_at: Option<String>,
+    pub exceeded: bool,
 }
 
 impl KeyScope {
     pub fn allows_model(&self, model: &str) -> bool {
         self.allowed_models.is_empty() || self.allowed_models.iter().any(|m| m == model)
+    }
+
+    /// Whether the key's budgets can count this model's use: always without
+    /// a budget, and otherwise only when the model has a price.
+    pub fn can_price(&self, model: &str) -> bool {
+        self.priced_models
+            .as_ref()
+            .is_none_or(|priced| priced.iter().any(|m| m == model))
+    }
+
+    /// The first budget that is used up, if any.
+    pub fn exceeded_budget(&self) -> Option<&BudgetState> {
+        self.budgets.iter().find(|b| b.exceeded)
+    }
+}
+
+impl BudgetState {
+    /// Why a request is refused, for the caller.
+    pub fn refusal(&self) -> String {
+        let owner = if self.subject == "tenant" {
+            "tenant"
+        } else {
+            "API key"
+        };
+        let period = match self.period.as_str() {
+            "day" => "daily ",
+            "week" => "weekly ",
+            "month" => "monthly ",
+            _ => "",
+        };
+        let resets = self
+            .resets_at
+            .as_deref()
+            .map(|at| format!("; it resets at {at}"))
+            .unwrap_or_default();
+        format!(
+            "the {owner}'s {period}budget of ${} is used up{resets}",
+            usd(&self.limit_usd)
+        )
+    }
+}
+
+/// A decimal amount without trailing zeros: 10.500000000 is 10.5.
+fn usd(amount: &str) -> &str {
+    if amount.contains('.') {
+        amount.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        amount
     }
 }
 
@@ -250,5 +319,31 @@ mod tests {
         assert_eq!(scope.allowed_models, ["a"]);
         assert_eq!(scope.requests_per_minute, 5);
         assert!(scope.key_id.is_some());
+        assert!(scope.budgets.is_empty());
+        assert!(scope.can_price("anything"));
+    }
+
+    #[test]
+    fn budgets_refuse_unpriced_models_and_explain_themselves() {
+        let scope: KeyScope = serde_json::from_value(json!({
+            "budgets": [
+                {"subject": "key", "limit_usd": "10.000000000", "spent_usd": "2.5",
+                 "period": "month", "resets_at": "2026-11-01T00:00:00Z", "exceeded": false},
+                {"subject": "tenant", "limit_usd": "100.500000000", "spent_usd": "100.5",
+                 "period": "total", "resets_at": null, "exceeded": true}
+            ],
+            "priced_models": ["a"]
+        }))
+        .unwrap();
+        assert!(scope.can_price("a"));
+        assert!(!scope.can_price("b"));
+        let budget = scope.exceeded_budget().unwrap();
+        assert_eq!(budget.subject, "tenant");
+        assert_eq!(budget.refusal(), "the tenant's budget of $100.5 is used up");
+        assert_eq!(
+            scope.budgets[0].refusal(),
+            "the API key's monthly budget of $10 is used up; it resets at 2026-11-01T00:00:00Z"
+        );
+        assert_eq!(usd("7"), "7");
     }
 }

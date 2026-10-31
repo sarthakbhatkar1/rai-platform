@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.api.auth import ADMIN, SERVICE
 from src.api.schemas import (
     ApiKeyResponse,
+    BudgetState,
     CreateApiKeyRequest,
     CreateApiKeyResponse,
     CreateTenantRequest,
@@ -23,8 +24,9 @@ from src.api.schemas import (
     VerifyKeyRequest,
     VerifyKeyResponse,
 )
-from src.db.models import ApiKey, TenantStatus
+from src.db.models import ApiKey, Tenant, TenantStatus
 from src.db.session import get_session
+from src.services.budget_service import BudgetService
 from src.services.tenant_service import TenantService
 
 router = APIRouter(tags=["tenants"])
@@ -47,11 +49,17 @@ async def create_tenant(
     tenant = await _service(request, session).create_tenant(
         tenant_id=body.tenant_id, name=body.name
     )
+    return _tenant(tenant)
+
+
+def _tenant(tenant: Tenant) -> TenantResponse:
     return TenantResponse(
         tenant_id=tenant.id,
         name=tenant.name,
         status=tenant.status.value,
         created_at=tenant.created_at,
+        budget_usd=tenant.budget_usd,
+        budget_period=tenant.budget_period,
     )
 
 
@@ -63,13 +71,7 @@ async def get_tenant(
 ) -> TenantResponse:
     """Fetch a tenant by id."""
 
-    tenant = await _service(request, session).get_tenant(tenant_id)
-    return TenantResponse(
-        tenant_id=tenant.id,
-        name=tenant.name,
-        status=tenant.status.value,
-        created_at=tenant.created_at,
-    )
+    return _tenant(await _service(request, session).get_tenant(tenant_id))
 
 
 @router.put("/v1/tenants/{tenant_id}", response_model=TenantResponse, dependencies=ADMIN)
@@ -79,17 +81,20 @@ async def update_tenant(
     body: UpdateTenantRequest,
     session: AsyncSession = Depends(get_session, scope="function"),
 ) -> TenantResponse:
-    """Update a tenant status."""
+    """Update a tenant's status or budget. Fields left out are unchanged."""
 
-    tenant = await _service(request, session).update_status(
-        tenant_id, status=TenantStatus(body.status)
-    )
-    return TenantResponse(
-        tenant_id=tenant.id,
-        name=tenant.name,
-        status=tenant.status.value,
-        created_at=tenant.created_at,
-    )
+    service = _service(request, session)
+    changes = body.model_dump(exclude_unset=True)
+    tenant = await service.get_tenant(tenant_id)
+    if changes.get("status") is not None:
+        tenant = await service.update_status(tenant_id, status=TenantStatus(changes["status"]))
+    if "budget_usd" in changes or "budget_period" in changes:
+        tenant = await service.update_budget(
+            tenant_id,
+            budget_usd=changes.get("budget_usd", tenant.budget_usd),
+            budget_period=changes.get("budget_period"),
+        )
+    return _tenant(tenant)
 
 
 def _key_fields(key: ApiKey) -> dict[str, Any]:
@@ -104,19 +109,24 @@ def _key_fields(key: ApiKey) -> dict[str, Any]:
         "created_at": key.created_at,
         "expires_at": key.expires_at,
         "revoked_at": key.revoked_at,
+        "budget_usd": key.budget_usd,
+        "budget_period": key.budget_period,
     }
 
 
-def _scope(key: ApiKey | None) -> KeyScope | None:
-    """What the gateway must enforce for a valid key."""
+async def _scope(session: AsyncSession, key: ApiKey | None) -> KeyScope | None:
+    """What the gateway must enforce for a valid key, budgets included."""
 
     if key is None:
         return None
+    budgets, priced_models = await BudgetService(session).for_key(key)
     return KeyScope(
         key_id=key.id,
         allowed_models=key.allowed_models,
         requests_per_minute=key.requests_per_minute,
         tokens_per_minute=key.tokens_per_minute,
+        budgets=[BudgetState(**budget) for budget in budgets],
+        priced_models=priced_models,
     )
 
 
@@ -200,7 +210,7 @@ async def verify_key(
     key = await _service(request, session).verify_key_hash(
         tenant_id=body.tenant_id, key_hash=body.key_hash, enforces_scopes=body.enforces_scopes
     )
-    return VerifyKeyResponse(valid=key is not None, key=_scope(key))
+    return VerifyKeyResponse(valid=key is not None, key=await _scope(session, key))
 
 
 @router.post("/v1/auth/resolve", response_model=ResolveKeyResponse, dependencies=SERVICE)
@@ -217,5 +227,5 @@ async def resolve_key(
     return ResolveKeyResponse(
         valid=key is not None,
         tenant_id=key.tenant_id if key is not None else None,
-        key=_scope(key),
+        key=await _scope(session, key),
     )

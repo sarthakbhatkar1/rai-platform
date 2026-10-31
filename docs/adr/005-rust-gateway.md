@@ -216,10 +216,35 @@ shutdown the gateway sends what is queued, waiting up to five seconds.
 Only the Rust gateway records usage; traffic through the Python gateway is
 not in the reports.
 
+### Milestone 6: budgets
+
+A key, and a tenant, can have a spend limit in USD for a period: a UTC day, a
+week from Monday, a calendar month (the default), or all time.
+
+- Recording usage also adds its cost to daily totals per key and per tenant
+  (`spend_daily`), in the same transaction, so a budget is checked against at
+  most a month of daily rows, and the totals never disagree with the events.
+  Usage recorded before budgets existed is counted, by the migration.
+- Management answers every key verification with the state of the key's and
+  its tenant's budgets: limit, spent, period, when it resets, and whether it
+  is used up. It decides that in exact decimals, so the gateway never
+  compares money in floating point.
+- The gateway refuses a request when a budget is used up, before any rate
+  limit is charged or the model is called: 429 `budget_exceeded`, with
+  OpenAI's `insufficient_quota` type (which SDKs and clients do not treat as
+  a passing rate limit) and no `Retry-After`. With a budget, a model that has
+  no price is refused too (403 `model_not_priced`), since its use could not
+  be counted.
+- A budget is a cap on runaway spend, not exact to the cent: spend reaches
+  management with the gateway's next usage delivery (about a second), so
+  requests in flight, and those in that second, can go over it.
+- A key with a budget is scoped, and the keys of a tenant with a budget are
+  only valid for a gateway that enforces scopes, so the Python gateway
+  refuses them rather than ignoring the budget.
+
 ### Later milestones
 
-In rough order: budgets per key and per tenant in USD, enforced from the
-recorded usage; routing with retries and fallbacks; an in-gateway key cache
+In rough order: routing with retries and fallbacks; an in-gateway key cache
 (threat model G10); request size limits (G12); and TLS between services
 (G2).
 
