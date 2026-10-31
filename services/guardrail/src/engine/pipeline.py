@@ -27,6 +27,14 @@ from vanllm_commons.tracing import SpanAttr, get_tracer
 
 from src.cache.result_cache import ResultCache
 from src.engine.decision import aggregate_verdict, merge_redactions
+from src.metrics import (
+    SCAN_CACHE_HITS,
+    SCAN_REQUESTS,
+    SCANNER_ERRORS,
+    SCANNER_LATENCY,
+    SCANNER_RUNS,
+    VERDICTS,
+)
 from src.registry.registry import ScannerRegistry
 
 _log = get_logger(__name__)
@@ -122,6 +130,7 @@ class ScanPipeline:
             )
             total_latency_ms = int((time.perf_counter() - start) * 1000)
             span.set_attribute(SpanAttr.VERDICT, overall.value)
+            VERDICTS.labels(verdict=overall.value, direction=direction).inc()
 
         return BatchScanResponse(
             turn_id=turn_id,
@@ -175,11 +184,15 @@ class ScanPipeline:
             content=content,
             parameters=parameters,
         )
+        SCAN_REQUESTS.inc()
         cached = await self._cache.get(cache_key)
         if cached is not None:
+            SCAN_CACHE_HITS.inc()
             _log.debug("scan_cache_hit", guardrail_id=guardrail_id)
             return cached
 
+        SCANNER_RUNS.labels(guardrail_id=guardrail_id).inc()
+        start = time.perf_counter()
         try:
             scanner = self._registry.get(guardrail_id)
             result = await asyncio.wait_for(
@@ -204,12 +217,18 @@ class ScanPipeline:
             )
             return self._failure_result(guardrail_id, "SCANNER_ERROR")
 
+        SCANNER_LATENCY.labels(guardrail_id=guardrail_id).observe(
+            time.perf_counter() - start
+        )
         await self._cache.set(cache_key, result)
         return result
 
     @staticmethod
     def _failure_result(guardrail_id: str, reason: str) -> ScannerResult:
         """Return a BLOCK result for a failed scanner (fail closed locally).
+
+        Also counts the failure, since a scanner that keeps failing blocks all
+        traffic that uses it.
 
         Args:
             guardrail_id: The scanner that failed.
@@ -219,6 +238,7 @@ class ScanPipeline:
             A BLOCK :class:`ScannerResult` so the gateway can apply policy.
         """
 
+        SCANNER_ERRORS.labels(guardrail_id=guardrail_id, reason=reason).inc()
         return ScannerResult(
             guardrail_id=guardrail_id,
             verdict=Verdict.BLOCK,

@@ -19,6 +19,7 @@ from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from vanllm_commons.auth import derive_key
 from vanllm_commons.health import HealthRegistry, LivenessCheck, ReadinessCheck, StartupCheck
 from vanllm_commons.logging import configure_logging, get_logger
+from vanllm_commons.metrics import HttpMetricsMiddleware
 from vanllm_commons.tracing import setup_tracer
 
 from src.api.routes import router
@@ -122,6 +123,7 @@ def _build_app(settings: GuardrailSettings) -> FastAPI:
         version="0.1.0",
         lifespan=lifespan,
     )
+    app.add_middleware(HttpMetricsMiddleware)
     app.include_router(router)
     FastAPIInstrumentor.instrument_app(app)
     return app

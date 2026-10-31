@@ -25,6 +25,8 @@ from vanllm_commons.errors import (
 )
 from vanllm_commons.logging import get_logger
 
+from src.metrics import AUTH_FAILURES
+
 _log = get_logger(__name__)
 
 # Paths that bypass authentication.
@@ -80,6 +82,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         raw_key = request.headers.get(self._header_name)
         tenant_id = request.headers.get("x-vanllm-tenant")
         if not raw_key or not tenant_id:
+            AUTH_FAILURES.labels(reason="missing_credentials").inc()
             return JSONResponse(
                 status_code=401,
                 content={"error": "missing_credentials", "message": "API key required."},
@@ -92,12 +95,14 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 tenant_id=tenant_id, key_hash=key_hash
             )
         except UpstreamUnavailableError:
+            AUTH_FAILURES.labels(reason="auth_unavailable").inc()
             return JSONResponse(
                 status_code=503,
                 content={"error": "auth_unavailable", "message": "Auth service down."},
                 headers={"Retry-After": "2"},
             )
         if not valid:
+            AUTH_FAILURES.labels(reason="invalid_key").inc()
             return JSONResponse(
                 status_code=401,
                 content={"error": "invalid_key", "message": "Invalid API key."},

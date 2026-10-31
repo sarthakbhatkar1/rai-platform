@@ -91,3 +91,17 @@ async def test_startup_refuses_to_run_without_a_secret_key() -> None:
     with pytest.raises(RuntimeError, match="GUARDRAIL_SECRET_KEY"):
         async with app.router.lifespan_context(app):
             pass
+
+
+def test_metrics_expose_auth_failures_and_route_templates(client: TestClient) -> None:
+    """Failed service token checks are counted, and HTTP metrics label routes by
+    template so path values cannot create unbounded series.
+    """
+
+    client.post("/scan/batch", json=_jailbreak_payload())  # no token
+    client.post("/scan/batch", json=_jailbreak_payload(), headers=_AUTH)
+    text = client.get("/metrics").text
+
+    assert 'vanllm_service_auth_failures_total{transport="rest"}' in text
+    assert 'route="/scan/batch"' in text
+    assert "vanllm_scanner_runs_total" in text

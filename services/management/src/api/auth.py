@@ -12,6 +12,8 @@ from fastapi import Depends, HTTPException, Request
 
 from vanllm_commons.auth import bearer_token, token_matches
 
+from src.metrics import API_AUTH_FAILURES
+
 
 def _presented_token(request: Request) -> str | None:
     """Return the bearer token from the Authorization header, if any."""
@@ -41,6 +43,7 @@ async def require_admin(request: Request) -> None:
     settings = request.app.state.settings
     presented = _presented_token(request)
     if not token_matches(presented, settings.admin_token):
+        API_AUTH_FAILURES.labels(role="admin").inc()
         raise _reject(presented)
 
 
@@ -57,6 +60,7 @@ async def require_service(request: Request) -> None:
         token_matches(presented, settings.service_token)
         or token_matches(presented, settings.admin_token)
     ):
+        API_AUTH_FAILURES.labels(role="service").inc()
         raise _reject(presented)
 
 

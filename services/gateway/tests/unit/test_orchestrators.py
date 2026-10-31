@@ -5,6 +5,7 @@ from __future__ import annotations
 from uuid import uuid4
 
 import pytest
+from prometheus_client import REGISTRY
 
 from vanllm_commons.errors import GuardrailError, UpstreamUnavailableError
 from vanllm_commons.schemas.policy import (
@@ -333,3 +334,29 @@ async def test_model_started_in_a_later_stage_gets_earlier_redactions() -> None:
         turn, policy
     )
     assert llm.calls[0]["messages"][0]["content"] == "my ssn [REDACTED]"
+
+
+async def test_verdicts_and_fail_mode_activations_are_counted() -> None:
+    def value(name: str, **labels: str) -> float:
+        return REGISTRY.get_sample_value(name, labels) or 0.0
+
+    blocked = {"tenant_id": "t1", "direction": "input", "verdict": "BLOCK"}
+    before_block = value("vanllm_verdict_total", **blocked)
+    before_open = value("vanllm_guardrail_degraded_total", fail_mode="fail_open")
+
+    gate = _gate(verdicts={"jailbreak-protectai-v2": Verdict.BLOCK})
+    await build_orchestrator(ExecutionMode.SEQUENTIAL, gate, _invoker()).execute(
+        _turn(), TenantPolicyFactory.build()
+    )
+
+    class _DownClient:
+        async def scan_batch(self, **kwargs):
+            raise UpstreamUnavailableError("down", target="guardrail")
+
+    open_gate = GuardrailGate(_DownClient(), _breaker(), fail_mode=FailMode.FAIL_OPEN)
+    await build_orchestrator(ExecutionMode.SEQUENTIAL, open_gate, _invoker()).execute(
+        _turn(), TenantPolicyFactory.build()
+    )
+
+    assert value("vanllm_verdict_total", **blocked) - before_block == 1
+    assert value("vanllm_guardrail_degraded_total", fail_mode="fail_open") - before_open >= 1

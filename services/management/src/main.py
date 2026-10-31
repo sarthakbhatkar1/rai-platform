@@ -25,6 +25,7 @@ from vanllm_commons.health import (
     StartupCheck,
 )
 from vanllm_commons.logging import configure_logging, get_logger
+from vanllm_commons.metrics import HttpMetricsMiddleware
 from vanllm_commons.tracing import setup_tracer
 
 from src.api.routes import audit, guardrails, health, models, policies, tenants
@@ -117,6 +118,7 @@ def _build_app(settings: ManagementSettings) -> FastAPI:
 
     for module in (tenants, policies, guardrails, models, audit, health):
         app.include_router(module.router)
+    app.add_middleware(HttpMetricsMiddleware)
 
     _register_error_handlers(app)
     FastAPIInstrumentor.instrument_app(app)

@@ -27,6 +27,7 @@ from src.api.schemas import ChatResponse, VanLLMMeta
 from src.circuit_breaker import CircuitBreaker
 from src.clients.guardrail import GuardrailClient
 from src.clients.litellm import LiteLLMClient
+from src.metrics import GUARDRAIL_DEGRADED, VERDICTS
 
 _log = get_logger(__name__)
 _tracer = get_tracer(__name__)
@@ -216,7 +217,11 @@ class GuardrailGate:
                 # GuardrailError covers non transport failures such as an
                 # internal RPC error. Those must follow the tenant fail mode too,
                 # rather than escaping as a 500.
-                return self._degraded_outcome(exc)
+                outcome = self._degraded_outcome(exc)
+                VERDICTS.labels(
+                    tenant_id=tenant_id, direction=direction, verdict=outcome.verdict.value
+                ).inc()
+                return outcome
 
             triggered: list[str] = []
             redacted: str | None = None
@@ -227,6 +232,11 @@ class GuardrailGate:
             for segment in response.extra_results:
                 triggered.extend(segment.triggered_rules)
             span.set_attribute(SpanAttr.VERDICT, response.overall_verdict.value)
+            VERDICTS.labels(
+                tenant_id=tenant_id,
+                direction=direction,
+                verdict=response.overall_verdict.value,
+            ).inc()
             return GuardrailOutcome(
                 verdict=response.overall_verdict,
                 results=list(response.results),
@@ -239,6 +249,7 @@ class GuardrailGate:
     def _degraded_outcome(self, exc: Exception) -> GuardrailOutcome:
         """Return a fail open or fail closed outcome for an unavailable guardrail."""
 
+        GUARDRAIL_DEGRADED.labels(fail_mode=self._fail_mode.value).inc()
         if self._fail_mode is FailMode.FAIL_OPEN:
             _log.warning("guardrail_fail_open", error=str(exc))
             return GuardrailOutcome(

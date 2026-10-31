@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from prometheus_client import REGISTRY
 
 from vanllm_testing.factories import AuditEventFactory
 
@@ -69,3 +70,24 @@ async def test_flush_on_interval() -> None:
     await asyncio.sleep(0.15)
     await writer.stop()
     assert len(sink) == 1
+
+
+async def test_dropped_audit_events_are_counted() -> None:
+    """Lost audit events are lost evidence, so every drop is counted."""
+
+    def dropped(reason: str) -> float:
+        return (
+            REGISTRY.get_sample_value(
+                "vanllm_audit_events_dropped_total", {"reason": reason}
+            )
+            or 0.0
+        )
+
+    before = dropped("queue_full")
+    writer = AuditWriter(
+        _factory([]), batch_size=10, flush_interval_ms=10_000, queue_max_size=2
+    )
+    for _ in range(5):
+        writer.enqueue(AuditEventFactory.build())
+    assert dropped("queue_full") - before == 3
+    assert REGISTRY.get_sample_value("vanllm_audit_queue_depth") == 2

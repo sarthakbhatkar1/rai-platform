@@ -7,6 +7,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi import FastAPI
+from prometheus_client import REGISTRY
 
 from vanllm_commons.schemas.scan import Verdict
 from vanllm_testing.mocks import MockManagementClient
@@ -115,3 +116,28 @@ async def test_key_for_another_tenant_is_rejected(client, service) -> None:
     )
     assert response.status_code == 401
     assert service.turns == []
+
+
+async def test_auth_failures_are_counted_by_reason(client) -> None:
+    """Threat model G11: rejected requests left no trace for alerting."""
+
+    def value(reason: str) -> float:
+        return REGISTRY.get_sample_value("vanllm_auth_failures_total", {"reason": reason}) or 0.0
+
+    before = {r: value(r) for r in ("missing_credentials", "invalid_key", "tenant_mismatch")}
+    await client.post("/v1/chat", json=_chat_body("tenant-a"))
+    await client.post(
+        "/v1/chat",
+        json=_chat_body("tenant-a"),
+        headers={"x-vanllm-key": "van_wrong", "x-vanllm-tenant": "tenant-a"},
+    )
+    await client.post(
+        "/v1/chat",
+        json=_chat_body("tenant-b"),
+        headers={"x-vanllm-key": _KEY_A, "x-vanllm-tenant": "tenant-a"},
+    )
+    assert {r: value(r) - before[r] for r in before} == {
+        "missing_credentials": 1,
+        "invalid_key": 1,
+        "tenant_mismatch": 1,
+    }

@@ -16,6 +16,8 @@ from redis.exceptions import RedisError
 from vanllm_commons.errors import RateLimitError
 from vanllm_commons.logging import get_logger
 
+from src.metrics import RATE_LIMITED
+
 _log = get_logger(__name__)
 
 # Atomic fixed window limiter. Increments the counter by the supplied amount,
@@ -69,6 +71,7 @@ class RateLimiter:
         exceeded = await self._run(key, rpm_limit, 1)
         if exceeded:
             _log.warning("rate_limited_rpm", tenant_id=tenant_id, limit=rpm_limit)
+            RATE_LIMITED.labels(limit="rpm").inc()
             raise RateLimitError(
                 f"requests per minute limit exceeded for {tenant_id}",
                 retry_after_seconds=_WINDOW_SECONDS,
@@ -92,6 +95,7 @@ class RateLimiter:
         exceeded = await self._run(key, tpm_limit, tokens)
         if exceeded:
             _log.warning("rate_limited_tpm", tenant_id=tenant_id, limit=tpm_limit)
+            RATE_LIMITED.labels(limit="tpm").inc()
             raise RateLimitError(
                 f"tokens per minute limit exceeded for {tenant_id}",
                 retry_after_seconds=_WINDOW_SECONDS,

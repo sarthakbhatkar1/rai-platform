@@ -19,6 +19,7 @@ from src.api.schemas import (
     CompleteRequest,
     HealthResponse,
 )
+from src.metrics import AUTH_FAILURES
 from src.orchestrator.assembler import TurnRequest
 
 router = APIRouter()
@@ -44,6 +45,7 @@ def _authenticated_tenant(request: Request, claimed_tenant_id: str) -> str:
 
     tenant_id: str = request.state.tenant_id
     if claimed_tenant_id != tenant_id:
+        AUTH_FAILURES.labels(reason="tenant_mismatch").inc()
         raise ForbiddenError(
             "tenant_id in the request body does not match the authenticated tenant",
             code="tenant_mismatch",

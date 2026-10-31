@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 from fastapi.routing import APIRoute
+from prometheus_client import REGISTRY
 
 from src.api.auth import require_admin, require_service
 from src.config import ManagementSettings
@@ -144,3 +145,35 @@ async def test_unsound_policy_is_rejected_with_its_problems(client) -> None:
     body = response.json()
     assert body["error"] == "policy_invalid"
     assert any("parallel" in problem for problem in body["problems"])
+
+
+async def test_policy_and_auth_metrics_move(client) -> None:
+    """Threat model G11: policy changes, refused policies, and failed
+    management authentication are counted.
+    """
+
+    def value(name: str, **labels: str) -> float:
+        return REGISTRY.get_sample_value(name, labels or None) or 0.0
+
+    writes = {"tenant_id": "t-metrics", "kind": "create"}
+    before = (
+        value("vanllm_policy_writes_total", **writes),
+        value("vanllm_policy_rejected_total"),
+        value("vanllm_api_auth_failures_total", role="admin"),
+    )
+    await client.post(
+        "/v1/tenants", json={"tenant_id": "t-metrics", "name": "M"}, headers=_ADMIN
+    )
+    good = {"tenant_id": "t-metrics", "version": 1, "execution_mode": "sequential"}
+    bad = {**good, "execution_mode": "parallel",
+           "input_guardrails": [{"guardrail_id": "pii-v1", "direction": ["input"]}]}
+    await client.post("/v1/tenants/t-metrics/policy", json={"policy": good}, headers=_ADMIN)
+    await client.post("/v1/tenants/t-metrics/policy", json={"policy": bad}, headers=_ADMIN)
+    await client.post("/v1/tenants", json={"tenant_id": "x", "name": "x"}, headers=_SERVICE)
+
+    after = (
+        value("vanllm_policy_writes_total", **writes),
+        value("vanllm_policy_rejected_total"),
+        value("vanllm_api_auth_failures_total", role="admin"),
+    )
+    assert [a - b for a, b in zip(after, before, strict=True)] == [1, 1, 1]

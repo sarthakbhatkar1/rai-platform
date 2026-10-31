@@ -16,6 +16,8 @@ from fastapi import Depends, HTTPException, Request
 
 from vanllm_commons.auth import bearer_token, token_matches
 
+from src.metrics import SERVICE_AUTH_FAILURES
+
 # gRPC methods that answer without a token. Check only reports readiness.
 _PUBLIC_GRPC_METHODS = frozenset({"/vanllm.guardrail.v1.GuardrailService/Check"})
 
@@ -30,6 +32,7 @@ async def require_service_token(request: Request) -> None:
     presented = bearer_token(request.headers.get("authorization"))
     if token_matches(presented, request.app.state.settings.service_token):
         return
+    SERVICE_AUTH_FAILURES.labels(transport="rest").inc()
     if presented is None:
         raise HTTPException(
             status_code=401,
@@ -76,6 +79,7 @@ class ServiceTokenInterceptor(grpc.aio.ServerInterceptor):
         presented = bearer_token(metadata.get("authorization"))
         if token_matches(presented, self._service_token):
             return await continuation(handler_call_details)
+        SERVICE_AUTH_FAILURES.labels(transport="grpc").inc()
         return grpc.unary_unary_rpc_method_handler(_deny)
 
 

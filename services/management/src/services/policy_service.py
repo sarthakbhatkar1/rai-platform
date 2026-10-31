@@ -16,6 +16,7 @@ from vanllm_commons.logging import get_logger
 from vanllm_commons.schemas.policy import TenantPolicy, policy_problems
 
 from src.db.models import PolicyVersion
+from src.metrics import POLICY_REJECTED, POLICY_WRITES
 from src.services.event_publisher import EventPublisher
 
 _log = get_logger(__name__)
@@ -81,6 +82,7 @@ class PolicyService:
         )
         self._session.add(row)
         await self._commit_then_publish(tenant_id, version=next_version)
+        POLICY_WRITES.labels(tenant_id=tenant_id, kind="create").inc()
         _log.info("policy_version_created", tenant_id=tenant_id, version=next_version)
         return row
 
@@ -155,6 +157,7 @@ class PolicyService:
         await self._deactivate_all(tenant_id)
         target.is_active = True
         await self._commit_then_publish(tenant_id, version=target_version)
+        POLICY_WRITES.labels(tenant_id=tenant_id, kind="rollback").inc()
         _log.info("policy_rolled_back", tenant_id=tenant_id, version=target_version)
         return target
 
@@ -198,4 +201,5 @@ def _ensure_sound(policy: TenantPolicy) -> None:
 
     problems = policy_problems(policy)
     if problems:
+        POLICY_REJECTED.inc()
         raise PolicyInvalidError(problems)

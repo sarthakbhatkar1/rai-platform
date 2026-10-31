@@ -19,6 +19,7 @@ from vanllm_commons.logging import get_logger
 from vanllm_commons.schemas.audit import AuditEvent
 
 from src.db.models import AuditEventRow
+from src.metrics import AUDIT_DROPPED, AUDIT_FLUSHED, AUDIT_QUEUE_DEPTH
 
 _log = get_logger(__name__)
 
@@ -47,6 +48,7 @@ class AuditWriter:
         self._batch_size = batch_size
         self._flush_interval = flush_interval_ms / 1000.0
         self._queue: asyncio.Queue[AuditEvent] = asyncio.Queue(maxsize=queue_max_size)
+        AUDIT_QUEUE_DEPTH.set_function(self._queue.qsize)
         self._task: asyncio.Task[None] | None = None
         self._running = False
 
@@ -65,6 +67,7 @@ class AuditWriter:
                 self._queue.task_done()
             with contextlib.suppress(asyncio.QueueFull):
                 self._queue.put_nowait(event)
+            AUDIT_DROPPED.labels(reason="queue_full").inc()
             _log.warning("audit_queue_overflow_dropped_oldest")
 
     async def start(self) -> None:
@@ -150,6 +153,9 @@ class AuditWriter:
             async with self._session_factory() as session:
                 session.add_all(rows)
                 await session.commit()
+            AUDIT_FLUSHED.inc(len(rows))
             _log.debug("audit_batch_flushed", count=len(rows))
         except Exception as exc:  # noqa: BLE001 - best effort, never crash loop
+            # The batch is not retried, so these events are lost.
+            AUDIT_DROPPED.labels(reason="flush_failed").inc(len(rows))
             _log.error("audit_flush_failed", count=len(rows), error=str(exc))

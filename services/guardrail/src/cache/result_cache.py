@@ -31,6 +31,8 @@ from redis.exceptions import RedisError
 from vanllm_commons.logging import get_logger
 from vanllm_commons.schemas.scan import ScannerResult
 
+from src.metrics import CACHE_ENTRIES_REJECTED
+
 _log = get_logger(__name__)
 
 # Bumped whenever the key layout or cached payload changes, so old entries are
@@ -137,6 +139,7 @@ class ResultCache:
             # Never trust it; the content is scanned again and the entry
             # overwritten with a signed one.
             _log.warning("cache_entry_rejected", reason="bad signature")
+            CACHE_ENTRIES_REJECTED.inc()
             return None
         try:
             return ScannerResult.model_validate_json(payload)

@@ -17,6 +17,7 @@ from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
 from vanllm_commons.health import HealthRegistry, LivenessCheck, ReadinessCheck
 from vanllm_commons.logging import configure_logging, get_logger
+from vanllm_commons.metrics import HttpMetricsMiddleware
 from vanllm_commons.tracing import setup_tracer
 
 from src.api.middleware import AuthMiddleware, ErrorTranslationMiddleware
@@ -137,6 +138,8 @@ def _build_app(settings: GatewaySettings) -> FastAPI:
         header_name=settings.api_key_header,
         pepper=settings.api_key_pepper,
     )
+    # Outermost, so rejected requests (401, 429, 503) are counted too.
+    app.add_middleware(HttpMetricsMiddleware)
     app.include_router(router)
     FastAPIInstrumentor.instrument_app(app)
     return app
