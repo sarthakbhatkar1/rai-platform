@@ -25,10 +25,13 @@ services:
 
   redis:
     image: redis:7-alpine
+    # Password protected: Redis holds the scan cache, rate limits, and policy
+    # invalidations, so it must not accept writes from anyone who can reach it.
+    command: ["redis-server", "--requirepass", "${VANLLM_REDIS_PASSWORD:-local-redis-password}"]
     ports:
       - "6379:6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "redis-cli", "--no-auth-warning", "-a", "${VANLLM_REDIS_PASSWORD:-local-redis-password}", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -116,7 +119,7 @@ services:
       dockerfile: services/management/Dockerfile
     environment:
       MANAGEMENT_DATABASE_URL: postgresql+asyncpg://${MANAGEMENT_DB_USER:-vanllm}:${MANAGEMENT_DB_PASSWORD:-vanllm}@postgres:5432/${MANAGEMENT_DB_NAME:-vanllm}
-      MANAGEMENT_REDIS_URL: redis://redis:6379/0
+      MANAGEMENT_REDIS_URL: redis://:${VANLLM_REDIS_PASSWORD:-local-redis-password}@redis:6379/0
       MANAGEMENT_OTLP_ENDPOINT: http://jaeger:4317
       MANAGEMENT_API_KEY_PEPPER: ${VANLLM_API_KEY_PEPPER:-local-pepper}
       MANAGEMENT_ADMIN_TOKEN: ${VANLLM_ADMIN_TOKEN:-local-admin-token}
@@ -144,10 +147,11 @@ services:
         # GUARDRAIL_STUB_MODELS=false to run the real scanners.
         INSTALL_MODELS: ${GUARDRAIL_INSTALL_MODELS:-false}
     environment:
-      GUARDRAIL_REDIS_URL: redis://redis:6379/0
+      GUARDRAIL_REDIS_URL: redis://:${VANLLM_REDIS_PASSWORD:-local-redis-password}@redis:6379/0
       GUARDRAIL_MANAGEMENT_BASE_URL: http://management:8003
       GUARDRAIL_MANAGEMENT_SERVICE_TOKEN: ${VANLLM_SERVICE_TOKEN:-local-service-token}
       GUARDRAIL_SERVICE_TOKEN: ${VANLLM_SERVICE_TOKEN:-local-service-token}
+      GUARDRAIL_SECRET_KEY: ${VANLLM_GUARDRAIL_SECRET_KEY:-local-guardrail-secret}
       GUARDRAIL_OTLP_ENDPOINT: http://jaeger:4317
       GUARDRAIL_STUB_MODELS: ${GUARDRAIL_STUB_MODELS:-true}
     ports:
@@ -174,7 +178,7 @@ services:
       GATEWAY_LITELLM_BASE_URL: http://litellm:8002
       GATEWAY_MANAGEMENT_BASE_URL: http://management:8003
       GATEWAY_MANAGEMENT_SERVICE_TOKEN: ${VANLLM_SERVICE_TOKEN:-local-service-token}
-      GATEWAY_REDIS_URL: redis://redis:6379/0
+      GATEWAY_REDIS_URL: redis://:${VANLLM_REDIS_PASSWORD:-local-redis-password}@redis:6379/0
       GATEWAY_OTLP_ENDPOINT: http://jaeger:4317
       GATEWAY_API_KEY_PEPPER: ${VANLLM_API_KEY_PEPPER:-local-pepper}
     ports:

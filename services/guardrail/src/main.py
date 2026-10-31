@@ -16,6 +16,7 @@ import uvicorn
 from fastapi import FastAPI
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
+from vanllm_commons.auth import derive_key
 from vanllm_commons.health import HealthRegistry, LivenessCheck, ReadinessCheck, StartupCheck
 from vanllm_commons.logging import configure_logging, get_logger
 from vanllm_commons.tracing import setup_tracer
@@ -53,6 +54,10 @@ def _build_app(settings: GuardrailSettings) -> FastAPI:
             # Refuse to expose scans, and the audit writes they trigger, to
             # unauthenticated callers.
             raise RuntimeError("GUARDRAIL_SERVICE_TOKEN must be set")
+        if not settings.secret_key:
+            # Without it the scan cache could not be signed, and audit content
+            # hashes could be reversed by guessing.
+            raise RuntimeError("GUARDRAIL_SECRET_KEY must be set")
         if settings.stub_models:
             # Stub scanners are keyword and regex heuristics. Say so loudly, so
             # a deployment that forgot to turn them off is noticed.
@@ -63,10 +68,15 @@ def _build_app(settings: GuardrailSettings) -> FastAPI:
             )
 
         redis_client = redis.from_url(settings.redis_url, decode_responses=True)
-        cache = ResultCache(redis_client, ttl_seconds=settings.cache_ttl_seconds)
+        cache = ResultCache(
+            redis_client,
+            ttl_seconds=settings.cache_ttl_seconds,
+            signing_key=derive_key(settings.secret_key, "scan-cache"),
+        )
         emitter = AuditEmitter(
             settings.management_base_url,
             timeout_seconds=settings.audit_timeout_seconds,
+            hash_key=derive_key(settings.secret_key, "audit-content"),
             service_token=settings.management_service_token,
         )
 

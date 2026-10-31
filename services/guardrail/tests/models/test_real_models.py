@@ -70,7 +70,9 @@ async def _scan(
     parameters: dict | None = None,
 ):
     pipeline = ScanPipeline(
-        registry, ResultCache(mock_redis, ttl_seconds=60), scanner_timeout_seconds=120.0
+        registry,
+        ResultCache(mock_redis, ttl_seconds=60, signing_key=b"test-signing-key"),
+        scanner_timeout_seconds=120.0,
     )
     response = await pipeline.run_batch(
         turn_id=uuid4(),

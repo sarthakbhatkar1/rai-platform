@@ -8,7 +8,6 @@ global:
     tag: latest
     pullPolicy: IfNotPresent
   otlpEndpoint: "http://jaeger-collector.observability:4317"
-  redisUrl: "redis://redis-master:6379/0"
   secretName: vanllm-secrets
 
 image:

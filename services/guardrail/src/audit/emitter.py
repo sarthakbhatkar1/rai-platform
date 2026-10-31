@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 from uuid import UUID, uuid4
 
 import httpx
@@ -28,28 +29,42 @@ class AuditEmitter:
     """Emits audit events to the management service in the background."""
 
     def __init__(
-        self, base_url: str, *, timeout_seconds: float, service_token: str = ""
+        self,
+        base_url: str,
+        *,
+        timeout_seconds: float,
+        hash_key: bytes,
+        service_token: str = "",
     ) -> None:
         """Initialize the emitter.
 
         Args:
             base_url: Management service base URL.
             timeout_seconds: Per request timeout for audit posts.
+            hash_key: Secret key for hashing audit content.
             service_token: Bearer token for the management audit route.
         """
 
+        if not hash_key:
+            raise ValueError("the audit emitter needs a hash key")
         self._client = httpx.AsyncClient(
             base_url=base_url,
             timeout=httpx.Timeout(timeout_seconds),
             headers={"authorization": f"Bearer {service_token}"},
         )
+        self._hash_key = hash_key
         self._tasks: set[asyncio.Task[None]] = set()
 
-    @staticmethod
-    def content_hash(content: str) -> str:
-        """Return the hex SHA-256 of content for storage without the content."""
+    def content_hash(self, content: str) -> str:
+        """Return a keyed hash of content, stored in place of the content.
 
-        return hashlib.sha256(content.encode("utf-8")).hexdigest()
+        An HMAC rather than a plain SHA-256: short or predictable content (an
+        SSN, a one-word prompt) could otherwise be recovered by hashing guesses
+        until one matches. Equal content still hashes equally, so duplicates
+        remain detectable by anyone holding the key.
+        """
+
+        return hmac.new(self._hash_key, content.encode("utf-8"), hashlib.sha256).hexdigest()
 
     def emit(
         self,

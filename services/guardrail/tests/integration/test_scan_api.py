@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 os.environ.setdefault("GUARDRAIL_STUB_MODELS", "true")
 os.environ.setdefault("GUARDRAIL_SERVICE_TOKEN", "test-service-token")
+os.environ.setdefault("GUARDRAIL_SECRET_KEY", "test-secret-key")
 
 _AUTH = {"authorization": f"Bearer {os.environ['GUARDRAIL_SERVICE_TOKEN']}"}
 
@@ -77,5 +78,16 @@ async def test_startup_refuses_to_run_without_a_service_token() -> None:
 
     app = _build_app(GuardrailSettings(stub_models=True, service_token=""))
     with pytest.raises(RuntimeError, match="GUARDRAIL_SERVICE_TOKEN"):
+        async with app.router.lifespan_context(app):
+            pass
+
+
+async def test_startup_refuses_to_run_without_a_secret_key() -> None:
+    from src.config import GuardrailSettings  # noqa: PLC0415 - env vars first
+    from src.main import _build_app  # noqa: PLC0415 - env vars first
+
+    settings = GuardrailSettings(stub_models=True, service_token="t", secret_key="")
+    app = _build_app(settings)
+    with pytest.raises(RuntimeError, match="GUARDRAIL_SECRET_KEY"):
         async with app.router.lifespan_context(app):
             pass

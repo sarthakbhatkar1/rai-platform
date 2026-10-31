@@ -41,7 +41,9 @@ class AuditEvent(BaseModel):
         default_factory=list, description="Rules or entities that fired."
     )
     content_hash: str = Field(
-        ..., description="Hex SHA-256 of the scanned content, never the content itself."
+        ...,
+        description="Hex HMAC-SHA256 of the scanned content under a server side key, "
+        "never the content itself.",
     )
     latency_ms: Annotated[int, Field(ge=0)] = Field(
         ..., description="End to end scan latency in milliseconds."

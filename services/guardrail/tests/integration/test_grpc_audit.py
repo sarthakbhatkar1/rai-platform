@@ -25,7 +25,7 @@ class _RecordingEmitter(AuditEmitter):
     """Audit emitter that records batches instead of posting them."""
 
     def __init__(self) -> None:
-        super().__init__("http://unused", timeout_seconds=1.0)
+        super().__init__("http://unused", timeout_seconds=1.0, hash_key=b"test-hash-key")
         self.batches: list[dict[str, Any]] = []
 
     def emit_batch(self, **kwargs: Any) -> None:
@@ -43,7 +43,9 @@ async def grpc_target(mock_redis):
     settings = GuardrailSettings(stub_models=True)
     registry = await build_registry(settings)
     pipeline = ScanPipeline(
-        registry, ResultCache(mock_redis, ttl_seconds=60), scanner_timeout_seconds=5.0
+        registry,
+        ResultCache(mock_redis, ttl_seconds=60, signing_key=b"test-signing-key"),
+        scanner_timeout_seconds=5.0,
     )
     emitter = _RecordingEmitter()
     port = _free_port()

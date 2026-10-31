@@ -55,7 +55,9 @@ async def test_policy_using_a_disabled_scanner_is_blocked(mock_redis) -> None:
 
     registry = await build_registry(_settings(enabled_scanners=["pii-v1"]))
     pipeline = ScanPipeline(
-        registry, ResultCache(mock_redis, ttl_seconds=60), scanner_timeout_seconds=5.0
+        registry,
+        ResultCache(mock_redis, ttl_seconds=60, signing_key=b"test-signing-key"),
+        scanner_timeout_seconds=5.0,
     )
     response = await pipeline.run_batch(
         turn_id=uuid4(),

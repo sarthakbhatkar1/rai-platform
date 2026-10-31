@@ -48,3 +48,25 @@ def authorization_value(token: str) -> str:
     """Return the ``Authorization`` value a client sends for a token."""
 
     return f"Bearer {token}"
+
+
+def derive_key(secret: str, purpose: str) -> bytes:
+    """Derive an independent key for one purpose from a service secret.
+
+    Lets one configured secret back several uses (for example signing cache
+    entries and hashing audit content) without the uses sharing a key.
+
+    Args:
+        secret: The configured service secret.
+        purpose: A fixed label for the use, such as "scan-cache".
+
+    Returns:
+        A 32 byte key.
+
+    Raises:
+        ValueError: If the secret is empty.
+    """
+
+    if not secret:
+        raise ValueError("cannot derive a key from an empty secret")
+    return hmac.new(secret.encode("utf-8"), purpose.encode("utf-8"), "sha256").digest()

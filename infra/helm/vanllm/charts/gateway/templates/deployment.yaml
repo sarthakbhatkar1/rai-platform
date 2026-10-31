@@ -48,7 +48,10 @@ spec:
                   name: {{ .Values.global.secretName }}
                   key: service-token
             - name: GATEWAY_REDIS_URL
-              value: {{ .Values.global.redisUrl | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.secretName }}
+                  key: redis-url
             - name: GATEWAY_OTLP_ENDPOINT
               value: {{ .Values.global.otlpEndpoint | quote }}
             - name: GATEWAY_API_KEY_PEPPER

@@ -18,7 +18,7 @@ from src.audit.emitter import AuditEmitter
 
 class _CapturingEmitter(AuditEmitter):
     def __init__(self) -> None:
-        super().__init__("http://unused", timeout_seconds=1.0)
+        super().__init__("http://unused", timeout_seconds=1.0, hash_key=b"test-hash-key")
         self.events: list[dict[str, Any]] = []
 
     def emit(self, **kwargs: Any) -> None:
@@ -66,3 +66,17 @@ def test_content_hash_distinguishes_how_texts_are_split() -> None:
         return hashlib.sha256("\x1e".join(texts).encode()).hexdigest()
 
     assert digest(["ab", "c"]) != digest(["a", "bc"])
+
+
+def test_content_hash_is_keyed() -> None:
+    """Regression for threat model gap G7: an unkeyed SHA-256 of short content
+    such as an SSN could be reversed by hashing guesses until one matched.
+    """
+
+    emitter = _CapturingEmitter()
+    other = AuditEmitter("http://unused", timeout_seconds=1.0, hash_key=b"another-key")
+    ssn = "536-22-1784"
+
+    assert emitter.content_hash(ssn) != hashlib.sha256(ssn.encode()).hexdigest()
+    assert emitter.content_hash(ssn) != other.content_hash(ssn)
+    assert emitter.content_hash(ssn) == emitter.content_hash(ssn)  # duplicates still match

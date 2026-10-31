@@ -44,6 +44,11 @@ class GuardrailSettings(BaseSettings):
     # refuses to start without it.
     service_token: str = Field(default="")
 
+    # Secret from which the scan cache signing key and the audit hashing key
+    # are derived. Required; the service refuses to start without it. Changing
+    # it invalidates cached scans and changes audit hashes from then on.
+    secret_key: str = Field(default="")
+
     # Redis for idempotency caching.
     redis_url: str = Field(default="redis://redis:6379/0")
     cache_ttl_seconds: int = Field(default=300)

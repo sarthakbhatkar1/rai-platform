@@ -40,7 +40,15 @@ spec:
               containerPort: {{ .Values.service.grpcPort }}
           env:
             - name: GUARDRAIL_REDIS_URL
-              value: {{ .Values.global.redisUrl | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.secretName }}
+                  key: redis-url
+            - name: GUARDRAIL_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.secretName }}
+                  key: guardrail-secret-key
             - name: GUARDRAIL_MANAGEMENT_BASE_URL
               value: "http://{{ .Release.Name }}-management:8003"
             - name: GUARDRAIL_SERVICE_TOKEN

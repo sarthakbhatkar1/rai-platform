@@ -34,9 +34,11 @@ Helm charts reference:
 kubectl create namespace vanllm
 kubectl create secret generic vanllm-secrets -n vanllm \
   --from-literal=database-url="postgresql+asyncpg://vanllm:PASSWORD@PG_FQDN:5432/vanllm" \
+  --from-literal=redis-url="rediss://:REDIS_PASSWORD@REDIS_HOST:6380/0" \
   --from-literal=api-key-pepper="$(openssl rand -hex 32)" \
   --from-literal=admin-token="$(openssl rand -hex 32)" \
   --from-literal=service-token="$(openssl rand -hex 32)" \
+  --from-literal=guardrail-secret-key="$(openssl rand -hex 32)" \
   --from-literal=litellm-master-key="sk-$(openssl rand -hex 24)" \
   --from-literal=openai-api-key="$OPENAI_API_KEY" \
   --from-literal=anthropic-api-key="$ANTHROPIC_API_KEY"
@@ -46,6 +48,12 @@ The management, guardrail, and gateway services will not start without their
 tokens. Keep the admin token for operators. The gateway and guardrail only
 receive the service token, which also authenticates every gateway to guardrail
 scan call.
+
+`redis-url` carries the Redis password, so it lives in the Secret. Use
+`rediss://` when Redis offers TLS, `redis://` otherwise; Redis must require a
+password either way. `guardrail-secret-key` signs the scan cache and keys audit
+content hashes; rotating it discards cached scans and changes audit hashes from
+then on.
 
 ## 4. Install the observability stack
 

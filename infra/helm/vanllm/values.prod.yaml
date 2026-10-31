@@ -6,7 +6,6 @@ global:
     tag: "" # set to the deployed git SHA by CI
     pullPolicy: Always
   otlpEndpoint: "http://otel-collector.observability:4317"
-  redisUrl: "redis://vanllm-redis-master.data:6379/0"
 
 gateway:
   replicaCount: 3

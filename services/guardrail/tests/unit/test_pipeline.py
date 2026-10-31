@@ -25,7 +25,9 @@ async def _pipeline(mock_redis, settings: GuardrailSettings) -> ScanPipeline:
     """Build a pipeline backed by a fake Redis and stub scanners."""
 
     registry = await build_registry(settings)
-    cache = ResultCache(mock_redis, ttl_seconds=settings.cache_ttl_seconds)
+    cache = ResultCache(
+        mock_redis, ttl_seconds=settings.cache_ttl_seconds, signing_key=b"test-signing-key"
+    )
     return ScanPipeline(registry, cache, scanner_timeout_seconds=5.0)
 
 

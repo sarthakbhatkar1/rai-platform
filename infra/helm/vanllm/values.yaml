@@ -7,7 +7,6 @@ global:
     tag: latest
     pullPolicy: IfNotPresent
   otlpEndpoint: "http://jaeger-collector.observability:4317"
-  redisUrl: "redis://redis-master:6379/0"
   # Secrets are supplied by an existing Kubernetes Secret, never inline.
   secretName: vanllm-secrets
 
