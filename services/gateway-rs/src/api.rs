@@ -9,16 +9,19 @@
 //! in `x-vanllm-*` response headers, so OpenAI SDKs work by changing only
 //! their base URL.
 
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use futures::StreamExt;
+use futures::stream::BoxStream;
 use redis::aio::ConnectionManager;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -31,7 +34,8 @@ use crate::clients::llm::{Message, Passthrough, message_text};
 use crate::clients::management::ManagementClient;
 use crate::error::{GatewayError, error_response, openai_error_response};
 use crate::metrics::{self, AUTH_FAILURES};
-use crate::orchestrator::{self, ChatResponse, Dependencies, TurnRequest};
+use crate::orchestrator::{self, ChatResponse, Dependencies, StreamTurn, TurnRequest, VanllmMeta};
+use crate::policy::TenantPolicy;
 use crate::policy_cache::PolicyCache;
 use crate::rate_limiter::{RateLimiter, estimated_tokens};
 
@@ -278,7 +282,11 @@ async fn chat_completions(
     body: Bytes,
 ) -> Response {
     match openai_turn(&state, tenant, &headers, &body).await {
-        Ok(response) => openai_response(response),
+        Ok(OpenAiReply::Complete(response)) => openai_response(response),
+        Ok(OpenAiReply::Stream(StreamTurn::Blocked(response))) => openai_response(response),
+        Ok(OpenAiReply::Stream(StreamTurn::Streaming { meta, events })) => {
+            stream_response(&meta, events)
+        }
         Err(error) => error.into_openai_response(),
     }
 }
@@ -289,22 +297,20 @@ fn invalid(message: &str) -> GatewayError {
     }
 }
 
+enum OpenAiReply {
+    Complete(ChatResponse),
+    Stream(StreamTurn),
+}
+
 async fn openai_turn(
     state: &AppState,
     tenant: AuthenticatedTenant,
     headers: &HeaderMap,
     body: &Bytes,
-) -> Result<ChatResponse, GatewayError> {
+) -> Result<OpenAiReply, GatewayError> {
     let Value::Object(mut params) = parse::<Value>(body)? else {
         return Err(invalid("the request body must be a JSON object"));
     };
-    if params.get("stream").and_then(Value::as_bool) == Some(true) {
-        // Output scanning needs the whole reply; streaming with windowed
-        // scanning is a later milestone.
-        return Err(invalid(
-            "streaming is not supported yet; send stream: false",
-        ));
-    }
     let model = match params.remove("model") {
         Some(Value::String(model)) if !model.is_empty() => model,
         _ => return Err(invalid("model is required")),
@@ -345,7 +351,15 @@ async fn openai_turn(
         model,
         passthrough: Some(Passthrough { params, messages }),
     };
-    handle_turn(state, turn).await
+    let mut turn = turn;
+    let policy = prepare_turn(state, &mut turn).await?;
+    if turn.streams() {
+        let streamed = orchestrator::execute_stream(&state.deps, turn, policy).await?;
+        Ok(OpenAiReply::Stream(streamed))
+    } else {
+        let response = orchestrator::execute(&state.deps, turn, &policy).await?;
+        Ok(OpenAiReply::Complete(response))
+    }
 }
 
 /// The OpenAI shaped response: the completion as the model returned it (with
@@ -364,6 +378,30 @@ fn openai_response(response: ChatResponse) -> Response {
             openai_error_response(StatusCode::BAD_REQUEST, "content_policy_violation", message)
         }
     };
+    set_vanllm_headers(&mut http, meta);
+    http
+}
+
+/// A streamed reply: server sent events, with the input side of the
+/// guardrail results in headers (the output verdict is only known at the end,
+/// and is summarised in a comment event before `[DONE]`).
+fn stream_response(meta: &VanllmMeta, events: BoxStream<'static, Bytes>) -> Response {
+    let body = Body::from_stream(events.map(Ok::<_, Infallible>));
+    let mut http = Response::new(body);
+    let headers = http.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    // Proxies such as nginx buffer responses by default, which would hold
+    // every event back until the reply ends.
+    headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
+    set_vanllm_headers(&mut http, meta);
+    http
+}
+
+fn set_vanllm_headers(http: &mut Response, meta: &VanllmMeta) {
     let mut set = |name: &'static str, value: String| {
         if let Ok(value) = HeaderValue::from_str(&value) {
             http.headers_mut().insert(name, value);
@@ -380,7 +418,6 @@ fn openai_response(response: ChatResponse) -> Response {
     }
     set("x-vanllm-execution-mode", meta.execution_mode.into());
     set("x-vanllm-scan-latency-ms", meta.scan_latency_ms.to_string());
-    http
 }
 
 /// Resolve the policy, charge the rate limits, and run the turn.
@@ -388,6 +425,16 @@ async fn handle_turn(
     state: &AppState,
     mut turn: TurnRequest,
 ) -> Result<ChatResponse, GatewayError> {
+    let policy = prepare_turn(state, &mut turn).await?;
+    orchestrator::execute(&state.deps, turn, &policy).await
+}
+
+/// Resolve the tenant's policy, charge its rate limits, and fill in the
+/// policy's default model when the request names none.
+async fn prepare_turn(
+    state: &AppState,
+    turn: &mut TurnRequest,
+) -> Result<Arc<TenantPolicy>, GatewayError> {
     let policy = state.policy_cache.get(&turn.tenant_id).await?;
     let limits = &policy.rate_limit;
     state
@@ -402,7 +449,7 @@ async fn handle_turn(
     if turn.model.is_empty() {
         turn.model.clone_from(&policy.default_model);
     }
-    orchestrator::execute(&state.deps, turn, &policy).await
+    Ok(policy)
 }
 
 fn health(healthy: bool, details: Value) -> Response {

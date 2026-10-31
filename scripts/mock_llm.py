@@ -12,6 +12,10 @@ LEAK_SSN, the reply includes a fake US SSN, to exercise output scanning. If
 it contains ECHO_ALL, the reply lists every message it received, so callers
 can check what reached the model from earlier turns.
 
+With "stream": true it answers with server sent events, the reply split into
+five character pieces, so tokens such as the fake SSN arrive split across
+events, as they do from real models.
+
 Standard library only, so it runs wherever Python does.
 """
 
@@ -84,7 +88,36 @@ class _Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             self._send(400, {"error": "invalid JSON"})
             return
-        self._send(200, build_completion(body))
+        completion = build_completion(body)
+        if body.get("stream"):
+            self._stream(completion)
+        else:
+            self._send(200, completion)
+
+    def _stream(self, completion: dict[str, Any]) -> None:
+        """Send a completion as an OpenAI style event stream."""
+
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("cache-control", "no-cache")
+        # No content length: the stream ends when the connection closes.
+        self.send_header("connection", "close")
+        self.end_headers()
+        meta = {k: completion[k] for k in ("id", "created", "model")}
+        meta["object"] = "chat.completion.chunk"
+
+        def event(delta: dict[str, Any], finish: str | None = None) -> None:
+            chunk = {**meta, "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            self.wfile.flush()
+
+        text = completion["choices"][0]["message"]["content"]
+        event({"role": "assistant", "content": ""})
+        for start in range(0, len(text), 5):
+            event({"content": text[start : start + 5]})
+        event({}, finish="stop")
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
 
     def _send(self, status: int, payload: dict[str, Any]) -> None:
         data = json.dumps(payload).encode()

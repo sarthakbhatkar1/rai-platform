@@ -15,6 +15,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use axum::body::Bytes;
+use futures::stream::BoxStream;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
@@ -112,23 +114,44 @@ impl Outcome {
     }
 }
 
+impl TurnRequest {
+    /// Whether the caller asked for a streamed reply (OpenAI route only).
+    pub fn streams(&self) -> bool {
+        self.passthrough
+            .as_ref()
+            .is_some_and(|p| p.params.get("stream").and_then(Value::as_bool) == Some(true))
+    }
+}
+
+/// How streamed replies are scanned. See [`crate::streaming`].
+#[derive(Clone, Copy, Debug)]
+pub struct StreamSettings {
+    pub window_chars: usize,
+    pub context_chars: usize,
+}
+
 /// The gateway's long lived dependencies, shared by every request.
 pub struct Dependencies {
     pub guardrail: GuardrailClient,
     pub guardrail_breaker: CircuitBreaker,
     pub llm: LlmClient,
     pub llm_breaker: CircuitBreaker,
+    pub stream: StreamSettings,
 }
 
 /// Wraps the guardrail client with its circuit breaker and the tenant's fail
 /// mode. Scanning never fails: when the guardrail cannot answer, the fail
 /// mode decides the verdict.
-struct GuardrailGate<'a> {
+pub(crate) struct GuardrailGate<'a> {
     deps: &'a Dependencies,
     fail_mode: FailMode,
 }
 
-impl GuardrailGate<'_> {
+impl<'a> GuardrailGate<'a> {
+    pub(crate) fn new(deps: &'a Dependencies, fail_mode: FailMode) -> Self {
+        Self { deps, fail_mode }
+    }
+
     /// Scan every message of the turn, not only the latest: the model sees the
     /// whole conversation and the caller controls all of it, so an injection
     /// can sit in the system prompt or any earlier turn.
@@ -193,18 +216,48 @@ impl GuardrailGate<'_> {
         .await
     }
 
+    /// Scan one window of a streamed reply. Not counted in the verdict
+    /// metric: a stream records one verdict, when it ends.
+    pub(crate) async fn scan_output_text(
+        &self,
+        request: &TurnRequest,
+        policy: &TenantPolicy,
+        text: String,
+    ) -> Outcome {
+        self.scan_unrecorded(ScanRequest {
+            turn_id: request.turn_id,
+            tenant_id: &request.tenant_id,
+            conversation_id: request.conversation_id,
+            guardrail_ids: policy.enabled_output_ids(),
+            content: text,
+            direction: Direction::Output,
+            parameters: policy.guardrail_parameters(Direction::Output),
+            extra_contents: Vec::new(),
+        })
+        .await
+    }
+
     async fn scan(&self, scan: ScanRequest<'_>) -> Outcome {
         if scan.guardrail_ids.is_empty() {
             return Outcome::default();
         }
         let tenant_id = scan.tenant_id;
-        let direction = scan.direction.as_str();
+        let direction = scan.direction;
+        let outcome = self.scan_unrecorded(scan).await;
+        record_verdict(tenant_id, direction, outcome.verdict);
+        outcome
+    }
+
+    async fn scan_unrecorded(&self, scan: ScanRequest<'_>) -> Outcome {
+        if scan.guardrail_ids.is_empty() {
+            return Outcome::default();
+        }
         let result = self
             .deps
             .guardrail_breaker
             .call(self.deps.guardrail.scan_batch(scan))
             .await;
-        let outcome = match result {
+        match result {
             Ok(response) => {
                 let mut outcome = Outcome {
                     verdict: response.overall_verdict,
@@ -228,11 +281,7 @@ impl GuardrailGate<'_> {
             // Every failure, including a rejected token or an incomplete
             // response, follows the fail mode rather than escaping as a 500.
             Err(error) => self.degraded(&error),
-        };
-        VERDICTS
-            .with_label_values(&[tenant_id, direction, outcome.verdict.as_str()])
-            .inc();
-        outcome
+        }
     }
 
     fn degraded(&self, error: &GatewayError) -> Outcome {
@@ -257,9 +306,23 @@ impl GuardrailGate<'_> {
     }
 }
 
+/// Count one verdict applied to a request, for the block rate dashboards.
+pub(crate) fn record_verdict(tenant_id: &str, direction: Direction, verdict: Verdict) {
+    VERDICTS
+        .with_label_values(&[tenant_id, direction.as_str(), verdict.as_str()])
+        .inc();
+}
+
+/// What the model call returned: the whole completion, or, when the caller
+/// asked to stream, the response whose body is the event stream.
+pub(crate) enum ModelReply {
+    Complete(Value),
+    Stream(reqwest::Response),
+}
+
 /// A spawned model call that is aborted when dropped, so a blocked turn, or a
 /// caller that disconnects, never leaves a model call running.
-struct LlmCall(JoinHandle<Result<Value, GatewayError>>);
+struct LlmCall(JoinHandle<Result<ModelReply, GatewayError>>);
 
 impl LlmCall {
     fn spawn(
@@ -272,7 +335,7 @@ impl LlmCall {
         }))
     }
 
-    async fn join(mut self) -> Result<Value, GatewayError> {
+    async fn join(mut self) -> Result<ModelReply, GatewayError> {
         match (&mut self.0).await {
             Ok(result) => result,
             Err(error) => Err(GatewayError::Internal {
@@ -290,15 +353,27 @@ impl Drop for LlmCall {
 }
 
 /// Call the model through its circuit breaker, with redacted messages
-/// replaced so the model only sees their redacted versions.
+/// replaced so the model only sees their redacted versions. A streamed call
+/// returns once the model starts answering.
 async fn invoke(
     deps: &Dependencies,
     request: &TurnRequest,
     redactions: &BTreeMap<usize, String>,
-) -> Result<Value, GatewayError> {
+) -> Result<ModelReply, GatewayError> {
     let body = upstream_body(request, redactions);
     let call = async {
-        match deps.llm.chat_completion(&body, request.turn_id).await {
+        let reply = if request.streams() {
+            deps.llm
+                .chat_completion_stream(&body, request.turn_id)
+                .await
+                .map(ModelReply::Stream)
+        } else {
+            deps.llm
+                .chat_completion(&body, request.turn_id)
+                .await
+                .map(ModelReply::Complete)
+        };
+        match reply {
             // A request the model rejects is the caller's mistake, not an
             // outage, so it must not trip the breaker for every tenant.
             Err(rejected @ GatewayError::UpstreamRejected { .. }) => Ok(Err(rejected)),
@@ -424,6 +499,16 @@ fn success(
     }
 }
 
+fn turn_started(request: &TurnRequest, mode: ExecutionMode) {
+    tracing::info!(
+        tenant_id = %request.tenant_id,
+        turn_id = %request.turn_id,
+        mode = mode.as_str(),
+        stream = request.streams(),
+        "turn_started"
+    );
+}
+
 /// Run one turn under the tenant's policy.
 pub async fn execute(
     deps: &Arc<Dependencies>,
@@ -431,46 +516,18 @@ pub async fn execute(
     policy: &TenantPolicy,
 ) -> Result<ChatResponse, GatewayError> {
     let request = Arc::new(request);
-    let gate = GuardrailGate {
-        deps,
-        fail_mode: policy.fail_mode,
-    };
+    let gate = GuardrailGate::new(deps, policy.fail_mode);
     let mode = policy.resolved_mode();
-    tracing::info!(
-        tenant_id = %request.tenant_id,
-        turn_id = %request.turn_id,
-        mode = mode.as_str(),
-        "turn_started"
-    );
-    let (input, completion) = match mode {
-        ExecutionMode::Sequential => {
-            let input = gate
-                .scan_input(&request, policy, policy.enabled_input_ids())
-                .await;
-            if input.is_block() {
-                tracing::info!(turn_id = %request.turn_id, "sequential_blocked_on_input");
-                return Ok(blocked(&request, &input, None, mode));
-            }
-            let completion = invoke(deps, &request, &input.message_redactions).await?;
-            (input, completion)
+    turn_started(&request, mode);
+    let (input, completion) = match input_phase(deps, &gate, &request, policy, mode).await? {
+        InputPhase::Blocked(input) => return Ok(blocked(&request, &input, None, mode)),
+        InputPhase::Ready(input, ModelReply::Complete(completion)) => (input, completion),
+        InputPhase::Ready(_, ModelReply::Stream(_)) => {
+            return Err(GatewayError::Internal {
+                code: "unexpected_stream",
+                message: "the model streamed a reply that was not asked to stream".into(),
+            });
         }
-        ExecutionMode::Parallel => {
-            let llm = LlmCall::spawn(deps.clone(), request.clone(), BTreeMap::new());
-            let input = gate
-                .scan_input(&request, policy, policy.enabled_input_ids())
-                .await;
-            if input.is_block() {
-                drop(llm);
-                tracing::info!(turn_id = %request.turn_id, "parallel_blocked_on_input");
-                return Ok(blocked(&request, &input, None, mode));
-            }
-            (input, llm.join().await?)
-        }
-        ExecutionMode::Conditional => match conditional_input(deps, &gate, &request, policy).await?
-        {
-            Staged::Blocked(input) => return Ok(blocked(&request, &input, None, mode)),
-            Staged::Completed(input, completion) => (input, completion),
-        },
     };
     let output = gate.scan_output(&request, policy, &completion).await;
     if output.is_block() {
@@ -480,9 +537,94 @@ pub async fn execute(
     Ok(success(&request, completion, &input, &output, mode))
 }
 
-enum Staged {
+/// A streamed turn: blocked before any output was produced, or streaming.
+pub enum StreamTurn {
+    Blocked(ChatResponse),
+    Streaming {
+        /// The input side of the guardrail metadata; the output verdict is
+        /// only known when the stream ends.
+        meta: VanllmMeta,
+        /// Server sent events for the caller, scanned window by window.
+        events: BoxStream<'static, Bytes>,
+    },
+}
+
+/// Run one streamed turn: the input phase as in [`execute`], then the model's
+/// event stream relayed with windowed output scanning.
+pub async fn execute_stream(
+    deps: &Arc<Dependencies>,
+    request: TurnRequest,
+    policy: Arc<TenantPolicy>,
+) -> Result<StreamTurn, GatewayError> {
+    let request = Arc::new(request);
+    let gate = GuardrailGate::new(deps, policy.fail_mode);
+    let mode = policy.resolved_mode();
+    turn_started(&request, mode);
+    match input_phase(deps, &gate, &request, &policy, mode).await? {
+        InputPhase::Blocked(input) => {
+            Ok(StreamTurn::Blocked(blocked(&request, &input, None, mode)))
+        }
+        InputPhase::Ready(input, ModelReply::Stream(upstream)) => {
+            let meta = VanllmMeta {
+                turn_id: request.turn_id,
+                blocked: false,
+                input_verdict: input.verdict,
+                output_verdict: None,
+                triggered_rules: input.triggered_rules.clone(),
+                execution_mode: mode.as_str(),
+                scan_latency_ms: input.latency_ms,
+            };
+            let events = crate::streaming::relay(deps.clone(), request, policy, upstream);
+            Ok(StreamTurn::Streaming { meta, events })
+        }
+        InputPhase::Ready(_, ModelReply::Complete(_)) => Err(GatewayError::Internal {
+            code: "unexpected_completion",
+            message: "the model did not stream a reply that was asked to stream".into(),
+        }),
+    }
+}
+
+/// Where the input side of a turn ended: blocked, or with the model's reply
+/// in hand (the whole completion, or the start of its stream).
+enum InputPhase {
     Blocked(Outcome),
-    Completed(Outcome, Value),
+    Ready(Outcome, ModelReply),
+}
+
+/// Scan the input and call the model, as the execution mode orders them.
+async fn input_phase(
+    deps: &Arc<Dependencies>,
+    gate: &GuardrailGate<'_>,
+    request: &Arc<TurnRequest>,
+    policy: &TenantPolicy,
+    mode: ExecutionMode,
+) -> Result<InputPhase, GatewayError> {
+    match mode {
+        ExecutionMode::Sequential => {
+            let input = gate
+                .scan_input(request, policy, policy.enabled_input_ids())
+                .await;
+            if input.is_block() {
+                tracing::info!(turn_id = %request.turn_id, "sequential_blocked_on_input");
+                return Ok(InputPhase::Blocked(input));
+            }
+            let reply = invoke(deps, request, &input.message_redactions).await?;
+            Ok(InputPhase::Ready(input, reply))
+        }
+        ExecutionMode::Parallel => {
+            let llm = LlmCall::spawn(deps.clone(), request.clone(), BTreeMap::new());
+            let input = gate
+                .scan_input(request, policy, policy.enabled_input_ids())
+                .await;
+            if input.is_block() {
+                drop(llm);
+                tracing::info!(turn_id = %request.turn_id, "parallel_blocked_on_input");
+                return Ok(InputPhase::Blocked(input));
+            }
+            Ok(InputPhase::Ready(input, llm.join().await?))
+        }
+        ExecutionMode::Conditional => conditional_input(deps, gate, request, policy).await,
+    }
 }
 
 /// Run the conditional stages and the model call.
@@ -491,11 +633,11 @@ async fn conditional_input(
     gate: &GuardrailGate<'_>,
     request: &Arc<TurnRequest>,
     policy: &TenantPolicy,
-) -> Result<Staged, GatewayError> {
+) -> Result<InputPhase, GatewayError> {
     let mut outcomes: Vec<Outcome> = Vec::new();
-    let mut completion: Option<Value> = None;
+    let mut reply: Option<ModelReply> = None;
     for stage in &policy.stages {
-        let llm = (stage.run_llm && completion.is_none()).then(|| {
+        let llm = (stage.run_llm && reply.is_none()).then(|| {
             // Apply what earlier stages redacted. This stage's own scans run
             // at the same time, so their redactions cannot apply.
             let earlier = Outcome::combine(&outcomes).message_redactions;
@@ -509,18 +651,18 @@ async fn conditional_input(
         if block {
             drop(llm);
             tracing::info!(stage = %stage.name, turn_id = %request.turn_id, "conditional_blocked");
-            return Ok(Staged::Blocked(Outcome::combine(&outcomes)));
+            return Ok(InputPhase::Blocked(Outcome::combine(&outcomes)));
         }
         if let Some(llm) = llm {
-            completion = Some(llm.join().await?);
+            reply = Some(llm.join().await?);
         }
     }
     let input = Outcome::combine(&outcomes);
-    let completion = match completion {
-        Some(completion) => completion,
+    let reply = match reply {
+        Some(reply) => reply,
         None => invoke(deps, request, &input.message_redactions).await?,
     };
-    Ok(Staged::Completed(input, completion))
+    Ok(InputPhase::Ready(input, reply))
 }
 
 #[cfg(test)]

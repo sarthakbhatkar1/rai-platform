@@ -200,7 +200,8 @@ struct FakeLlm {
 async fn chat_completions(
     State(llm): State<FakeLlm>,
     Json(body): Json<Value>,
-) -> (StatusCode, Json<Value>) {
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
     llm.started.fetch_add(1, Ordering::SeqCst);
     let (delay, fail) = {
         let mut knobs = llm.knobs.lock().unwrap();
@@ -211,11 +212,11 @@ async fn chat_completions(
     tokio::time::sleep(delay).await;
     llm.completed.fetch_add(1, Ordering::SeqCst);
     if fail {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({})));
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({}))).into_response();
     }
     if body["model"] == "unknown-model" {
         let error = json!({"error": {"message": "The model does not exist", "type": "invalid_request_error", "code": "model_not_found"}});
-        return (StatusCode::NOT_FOUND, Json(error));
+        return (StatusCode::NOT_FOUND, Json(error)).into_response();
     }
     let messages = body["messages"].as_array().unwrap();
     let last = vanllm_gateway::clients::llm::message_text(messages.last().unwrap());
@@ -227,9 +228,26 @@ async fn chat_completions(
     // With n, every choice after the first leaks, so tests can check that
     // each choice is scanned.
     let n = body["n"].as_u64().unwrap_or(1);
-    let choices: Vec<Value> = (0..n)
+    let contents: Vec<String> = (0..n)
         .map(|i| {
-            let content = if i == 0 { reply.clone() } else { format!("choice {i} leaks {SSN}") };
+            if i == 0 {
+                reply.clone()
+            } else {
+                format!("choice {i} leaks {SSN}")
+            }
+        })
+        .collect();
+    if body["stream"] == true {
+        return (
+            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+            stream_events(&contents, body["stream_options"]["include_usage"] == true),
+        )
+            .into_response();
+    }
+    let choices: Vec<Value> = contents
+        .iter()
+        .enumerate()
+        .map(|(i, content)| {
             json!({"index": i, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"})
         })
         .collect();
@@ -237,6 +255,34 @@ async fn chat_completions(
         StatusCode::OK,
         Json(json!({"id": "c1", "object": "chat.completion", "choices": choices})),
     )
+        .into_response()
+}
+
+/// An OpenAI style event stream for the given choice texts: a role event,
+/// the text in four character pieces (so tokens are split across events),
+/// a finish event, optionally usage, then [DONE].
+fn stream_events(contents: &[String], include_usage: bool) -> String {
+    let event = |choice: Value| {
+        let chunk = json!({"id": "c1", "object": "chat.completion.chunk", "model": "gpt-test", "choices": [choice]});
+        format!("data: {chunk}\n\n")
+    };
+    let mut out = String::new();
+    for (i, content) in contents.iter().enumerate() {
+        out += &event(
+            json!({"index": i, "delta": {"role": "assistant", "content": ""}, "finish_reason": null}),
+        );
+        let chars: Vec<char> = content.chars().collect();
+        for piece in chars.chunks(4) {
+            let piece: String = piece.iter().collect();
+            out += &event(json!({"index": i, "delta": {"content": piece}, "finish_reason": null}));
+        }
+        out += &event(json!({"index": i, "delta": {}, "finish_reason": "stop"}));
+    }
+    if include_usage {
+        let usage = json!({"id": "c1", "object": "chat.completion.chunk", "choices": [], "usage": {"total_tokens": 7}});
+        out += &format!("data: {usage}\n\n");
+    }
+    out + "data: [DONE]\n\n"
 }
 
 // The stack -----------------------------------------------------------------
@@ -941,10 +987,7 @@ async fn every_choice_of_the_reply_is_scanned() {
 #[tokio::test]
 async fn openai_requests_are_validated() {
     let stack = Stack::start(base_policy()).await;
-    let mut streaming = openai_body(user("hi"));
-    streaming["stream"] = json!(true);
     let cases = [
-        streaming,
         json!({"messages": [{"role": "user", "content": "hi"}]}),
         json!({"model": "gpt-test", "messages": []}),
         json!({"model": "gpt-test", "messages": [{"content": "no role"}]}),
@@ -1024,4 +1067,261 @@ impl Stack {
             response.json().await.unwrap_or(Value::Null),
         )
     }
+}
+
+// Streaming -------------------------------------------------------------------
+
+/// A streamed reply, taken apart.
+struct Streamed {
+    status: StatusCode,
+    headers: HeaderMap,
+    /// Every data payload, in order, with [DONE] as a string.
+    events: Vec<Value>,
+    /// Comment lines (": ...").
+    comments: Vec<String>,
+}
+
+impl Streamed {
+    /// The text each choice received, joined.
+    fn text(&self, choice: u64) -> String {
+        self.events
+            .iter()
+            .filter_map(|e| e["choices"].as_array())
+            .flatten()
+            .filter(|c| c["index"].as_u64() == Some(choice))
+            .filter_map(|c| c["delta"]["content"].as_str())
+            .collect()
+    }
+
+    fn done(&self) -> bool {
+        self.events.last() == Some(&json!("[DONE]"))
+    }
+
+    fn error_code(&self) -> Option<String> {
+        self.events
+            .iter()
+            .find_map(|e| e["error"]["code"].as_str().map(str::to_owned))
+    }
+}
+
+impl Stack {
+    async fn stream(&self, mut body: Value) -> Streamed {
+        body["stream"] = json!(true);
+        let response = self
+            .http
+            .post(format!("{}/v1/chat/completions", self.url))
+            .bearer_auth(KEY)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = StatusCode::from_u16(response.status().as_u16()).unwrap();
+        let headers = response.headers().clone();
+        let text = response.text().await.unwrap();
+        let (mut events, mut comments) = (Vec::new(), Vec::new());
+        for block in text.split("\n\n").filter(|b| !b.is_empty()) {
+            if let Some(data) = block.strip_prefix("data: ") {
+                events.push(serde_json::from_str(data).unwrap_or_else(|_| json!(data)));
+            } else if let Some(comment) = block.strip_prefix(": ") {
+                comments.push(comment.to_owned());
+            } else {
+                // A non-SSE body, such as a JSON error before streaming began.
+                events.push(serde_json::from_str(block).unwrap_or_else(|_| json!(block)));
+            }
+        }
+        Streamed {
+            status,
+            headers,
+            events,
+            comments,
+        }
+    }
+
+    fn output_scans(&self) -> Vec<String> {
+        let requests = self.guardrail.0.lock().unwrap().requests.clone();
+        requests
+            .into_iter()
+            .filter(|r| r.direction == 2)
+            .map(|r| r.content)
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_streamed_reply_is_released_in_scanned_windows() {
+    let stack = Stack::start_with(
+        base_policy(),
+        TOKEN,
+        &[("GATEWAY_STREAM_WINDOW_CHARS", "16")],
+    )
+    .await;
+    let message = "hello there, this is a longer message for windows";
+    let streamed = stack.stream(openai_body(user(message))).await;
+    assert_eq!(streamed.status, StatusCode::OK);
+    assert_eq!(streamed.headers["content-type"], "text/event-stream");
+    assert_eq!(streamed.headers["x-vanllm-input-verdict"], "PASS");
+    assert_eq!(streamed.text(0), format!("echo: {message}"));
+    assert!(streamed.done());
+    assert!(
+        streamed
+            .comments
+            .iter()
+            .any(|c| c.contains("output_verdict=PASS"))
+    );
+
+    // Several windows, each scanned with the end of the text before it.
+    let scans = stack.output_scans();
+    assert!(scans.len() >= 3, "{scans:?}");
+    assert!(scans[1].starts_with("echo: hello"), "no context: {scans:?}");
+
+    // The role comes first and the finish reason after the last text.
+    let choices: Vec<&Value> = streamed
+        .events
+        .iter()
+        .filter_map(|e| e["choices"].as_array())
+        .flatten()
+        .collect();
+    assert_eq!(choices.first().unwrap()["delta"]["role"], "assistant");
+    let finishes: Vec<usize> = (0..choices.len())
+        .filter(|i| !choices[*i]["finish_reason"].is_null())
+        .collect();
+    assert_eq!(
+        finishes,
+        [choices.len() - 1],
+        "exactly one finish, after all the text"
+    );
+}
+
+#[tokio::test]
+async fn pii_split_across_stream_events_is_redacted() {
+    let stack = Stack::start_with(
+        base_policy(),
+        TOKEN,
+        &[("GATEWAY_STREAM_WINDOW_CHARS", "16")],
+    )
+    .await;
+    let streamed = stack
+        .stream(openai_body(user("Read me the record LEAK_SSN")))
+        .await;
+    let text = streamed.text(0);
+    assert_eq!(text, "The record says [REDACTED]");
+    assert!(
+        streamed
+            .comments
+            .iter()
+            .any(|c| c.contains("output_verdict=REDACT"))
+    );
+    assert!(streamed.done());
+}
+
+#[tokio::test]
+async fn every_streamed_choice_is_scanned() {
+    let stack = Stack::start(base_policy()).await;
+    let mut body = openai_body(user("hello"));
+    body["n"] = json!(2);
+    let streamed = stack.stream(body).await;
+    assert_eq!(streamed.text(0), "echo: hello");
+    assert_eq!(streamed.text(1), "choice 1 leaks [REDACTED]");
+}
+
+#[tokio::test]
+async fn a_blocked_window_stops_the_stream_with_an_error_event() {
+    let stack = Stack::start(policy_with(json!({
+        "input_guardrails": [],
+        "output_guardrails": [{"guardrail_id": "jailbreak-v1", "direction": ["output"]}]
+    })))
+    .await;
+    let streamed = stack.stream(openai_body(user(JAILBREAK))).await;
+    assert_eq!(streamed.status, StatusCode::OK, "the stream had started");
+    assert_eq!(
+        streamed.error_code().as_deref(),
+        Some("content_policy_violation")
+    );
+    assert!(!streamed.done());
+    assert!(
+        !streamed.text(0).contains(JAILBREAK),
+        "{}",
+        streamed.text(0)
+    );
+}
+
+#[tokio::test]
+async fn context_catches_what_spans_a_window_boundary() {
+    let stack = Stack::start_with(
+        policy_with(json!({
+            "input_guardrails": [],
+            "output_guardrails": [{"guardrail_id": "jailbreak-v1", "direction": ["output"]}]
+        })),
+        TOKEN,
+        &[("GATEWAY_STREAM_WINDOW_CHARS", "12")],
+    )
+    .await;
+    // The phrase is longer than a window, so no single window holds it.
+    let streamed = stack.stream(openai_body(user(JAILBREAK))).await;
+    assert_eq!(
+        streamed.error_code().as_deref(),
+        Some("content_policy_violation")
+    );
+    assert!(!streamed.text(0).contains(JAILBREAK));
+}
+
+#[tokio::test]
+async fn a_blocked_input_is_refused_before_streaming() {
+    let stack = Stack::start(base_policy()).await;
+    let streamed = stack.stream(openai_body(user(JAILBREAK))).await;
+    assert_eq!(streamed.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        streamed.error_code().as_deref(),
+        Some("content_policy_violation")
+    );
+    assert!(stack.model_saw().is_empty());
+}
+
+#[tokio::test]
+async fn a_stream_fails_closed_when_the_guardrail_is_down() {
+    let stack = Stack::start(policy_with(json!({"input_guardrails": []}))).await;
+    stack.guardrail.0.lock().unwrap().unavailable = true;
+    let streamed = stack.stream(openai_body(user("hello"))).await;
+    assert_eq!(
+        streamed.error_code().as_deref(),
+        Some("content_policy_violation")
+    );
+    assert_eq!(streamed.text(0), "");
+}
+
+#[tokio::test]
+async fn without_output_guardrails_the_stream_passes_straight_through() {
+    let stack = Stack::start(policy_with(json!({"output_guardrails": []}))).await;
+    let mut body = openai_body(user("hello"));
+    body["stream_options"] = json!({"include_usage": true});
+    let streamed = stack.stream(body).await;
+    assert_eq!(streamed.text(0), "echo: hello");
+    assert!(streamed.done());
+    assert!(stack.output_scans().is_empty());
+    assert!(
+        streamed
+            .events
+            .iter()
+            .any(|e| e["usage"]["total_tokens"] == 7)
+    );
+}
+
+#[tokio::test]
+async fn usage_is_passed_on_after_the_text() {
+    let stack = Stack::start(base_policy()).await;
+    let mut body = openai_body(user("hello"));
+    body["stream_options"] = json!({"include_usage": true});
+    let streamed = stack.stream(body).await;
+    let usage_at = streamed
+        .events
+        .iter()
+        .position(|e| e["usage"]["total_tokens"] == 7)
+        .expect("usage event");
+    let last_text_at = streamed
+        .events
+        .iter()
+        .rposition(|e| e["choices"][0]["delta"]["content"].is_string())
+        .unwrap();
+    assert!(usage_at > last_text_at);
+    assert!(streamed.done());
 }

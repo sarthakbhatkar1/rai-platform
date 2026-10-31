@@ -10,6 +10,7 @@ pub mod orchestrator;
 pub mod policy;
 pub mod policy_cache;
 pub mod rate_limiter;
+pub mod streaming;
 
 use std::sync::Arc;
 
@@ -21,7 +22,7 @@ use crate::clients::guardrail::GuardrailClient;
 use crate::clients::llm::LlmClient;
 use crate::clients::management::ManagementClient;
 use crate::config::Settings;
-use crate::orchestrator::Dependencies;
+use crate::orchestrator::{Dependencies, StreamSettings};
 use crate::policy_cache::PolicyCache;
 use crate::rate_limiter::RateLimiter;
 
@@ -51,6 +52,10 @@ pub fn build_state(settings: &Settings) -> Result<(Arc<AppState>, redis::Client)
         guardrail_breaker: breaker("guardrail"),
         llm: LlmClient::new(&settings.litellm_base_url, settings.litellm_timeout)?,
         llm_breaker: breaker("litellm"),
+        stream: StreamSettings {
+            window_chars: settings.stream_window_chars,
+            context_chars: settings.stream_context_chars,
+        },
     };
 
     let redis_client = redis::Client::open(settings.redis_url.as_str())

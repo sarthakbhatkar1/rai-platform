@@ -30,9 +30,12 @@ paths:
         Takes and returns the OpenAI chat completions format. Every request
         field is forwarded to the model; only messages a guardrail redacted
         are rewritten (text parts are replaced, other parts such as images are
-        kept). Every choice of the reply is scanned. stream true is not
-        supported yet. A blocked request or reply returns 400 with code
-        content_policy_violation. A request the model itself rejects (an
+        kept). Every choice of the reply is scanned. With stream true the
+        reply is server sent events, released in scanned windows; a window
+        that is blocked ends the stream with an OpenAI style error event
+        (code content_policy_violation), and an SSE comment before [DONE]
+        summarises the output verdict. A blocked request, or a blocked reply
+        without streaming, returns 400 with code content_policy_violation. A request the model itself rejects (an
         unknown model, a bad parameter) returns the model's status and error
         unchanged. Errors use the OpenAI shape.
       operationId: chatCompletions
