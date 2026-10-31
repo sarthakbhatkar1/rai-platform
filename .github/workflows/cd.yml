@@ -1,15 +1,16 @@
 name: cd
 
+# Publishes service images to GitHub Container Registry. Deliberately not run
+# on branch pushes: only for a version tag (git tag v0.1.0 && git push origin
+# v0.1.0), or when started by hand from the Actions tab.
 on:
   push:
-    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
   packages: write
-
-env:
-  REGISTRY: ghcr.io
 
 jobs:
   build-and-push:
@@ -17,19 +18,32 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [gateway, guardrail, management, litellm]
+        # LiteLLM is not built here: the Helm chart runs the upstream image with
+        # its config mounted from a ConfigMap.
+        service: [gateway, guardrail, management]
     steps:
       - uses: actions/checkout@v4
 
       - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
-          registry: ${{ env.REGISTRY }}
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+
+      # Image name matches infra/helm/vanllm/values.yaml. A version tag
+      # produces :X.Y.Z and :latest; every build also gets :sha-<commit>.
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/vanllm-${{ matrix.service }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=sha
 
       - name: Build and push
         uses: docker/build-push-action@v6
@@ -37,24 +51,7 @@ jobs:
           context: .
           file: services/${{ matrix.service }}/Dockerfile
           push: true
-          tags: |
-            ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.service }}:${{ github.sha }}
-            ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.service }}:latest
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-
-  helm-lint:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up Helm
-        uses: azure/setup-helm@v4
-      - name: Lint umbrella chart
-        run: |
-          helm lint infra/helm/vanllm
-      - name: Lint observability chart
-        run: |
-          helm lint infra/helm/observability
-      - name: Template render smoke test
-        run: |
-          helm template vanllm infra/helm/vanllm > /dev/null

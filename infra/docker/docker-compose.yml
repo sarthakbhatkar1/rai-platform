@@ -138,6 +138,11 @@ services:
     build:
       context: ../..
       dockerfile: services/guardrail/Dockerfile
+      args:
+        # Local stacks run stub models, so skip the multi-gigabyte model
+        # dependencies. Set GUARDRAIL_INSTALL_MODELS=true together with
+        # GUARDRAIL_STUB_MODELS=false to run the real scanners.
+        INSTALL_MODELS: ${GUARDRAIL_INSTALL_MODELS:-false}
     environment:
       GUARDRAIL_REDIS_URL: redis://redis:6379/0
       GUARDRAIL_MANAGEMENT_BASE_URL: http://management:8003

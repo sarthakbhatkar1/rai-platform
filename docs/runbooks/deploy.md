@@ -57,13 +57,25 @@ helm upgrade --install observability infra/helm/observability \
 
 ## 5. Deploy VanLLM
 
+Images are published by the `cd` workflow only for version tags (or when run
+by hand from the Actions tab), never on ordinary pushes. Publish a release
+first:
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0   # publishes vanllm-<service>:0.1.0
+```
+
+Then deploy that version:
+
 ```bash
 helm dependency build infra/helm/vanllm
 helm upgrade --install vanllm infra/helm/vanllm \
   -n vanllm \
   -f infra/helm/vanllm/values.prod.yaml \
-  --set global.image.tag="$GIT_SHA"
+  --set global.image.tag="0.1.0"
 ```
+
+A build started by hand is tagged `sha-<first 7 characters of the commit>`.
 
 Migrations run automatically when the management pod starts (alembic upgrade
 head in its entrypoint).

@@ -4,7 +4,7 @@ replicaCount: 2
 
 global:
   image:
-    registry: ghcr.io/vanllm
+    registry: ghcr.io/sarthakbhatkar1  # images published by .github/workflows/cd.yml
     tag: latest
     pullPolicy: IfNotPresent
   otlpEndpoint: "http://jaeger-collector.observability:4317"

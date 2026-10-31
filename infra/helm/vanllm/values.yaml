@@ -3,7 +3,7 @@
 
 global:
   image:
-    registry: ghcr.io/vanllm
+    registry: ghcr.io/sarthakbhatkar1  # images published by .github/workflows/cd.yml
     tag: latest
     pullPolicy: IfNotPresent
   otlpEndpoint: "http://jaeger-collector.observability:4317"
@@ -15,7 +15,7 @@ gateway:
   enabled: true
   replicaCount: 2
   image:
-    repository: gateway
+    repository: vanllm-gateway
   service:
     type: LoadBalancer
     port: 8000
@@ -42,7 +42,7 @@ guardrail:
   enabled: true
   replicaCount: 2
   image:
-    repository: guardrail
+    repository: vanllm-guardrail
   service:
     type: ClusterIP
     httpPort: 8001
@@ -96,7 +96,7 @@ management:
   enabled: true
   replicaCount: 2
   image:
-    repository: management
+    repository: vanllm-management
   service:
     type: ClusterIP
     port: 8003

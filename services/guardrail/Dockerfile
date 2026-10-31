@@ -1,10 +1,22 @@
-# Multi-stage, GPU optional build for the guardrail service.
+# Multi-stage build for the guardrail service.
 #
 # The builder installs dependencies with uv into a virtual environment and
 # generates the gRPC stubs. The runtime stage copies the venv and source, runs
 # as a non-root user, and exposes both the REST and gRPC ports.
+#
+# Build arguments:
+#   INSTALL_MODELS   "true" (default) installs the real scanner models.
+#                    "false" builds a small stub-only image (for
+#                    GUARDRAIL_STUB_MODELS=true, local development and CI).
+#   TORCH_INDEX_URL  Where PyTorch comes from. The default CPU-only build is a
+#                    fraction of the size of the default Linux build, which
+#                    bundles CUDA. Pass a CUDA index for GPU deployments, e.g.
+#                    https://download.pytorch.org/whl/cu124
 
 FROM python:3.11-slim AS builder
+
+ARG INSTALL_MODELS=true
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -26,9 +38,17 @@ COPY scripts /build/scripts
 COPY services/guardrail /build/services/guardrail
 
 WORKDIR /build/services/guardrail
+# With models, PyTorch is installed first from TORCH_INDEX_URL; the later
+# ".[models]" install then sees it as satisfied and does not fetch the default
+# (CUDA bundled) build.
 RUN uv venv /opt/venv \
     && . /opt/venv/bin/activate \
-    && uv pip install --python /opt/venv/bin/python -e . \
+    && if [ "$INSTALL_MODELS" = "true" ]; then \
+         uv pip install --python /opt/venv/bin/python --index-url "$TORCH_INDEX_URL" torch \
+         && uv pip install --python /opt/venv/bin/python -e ".[models]"; \
+       else \
+         uv pip install --python /opt/venv/bin/python -e .; \
+       fi \
     && uv pip install --python /opt/venv/bin/python \
         ../../packages/vanllm-commons grpcio-tools \
     && bash /build/scripts/gen_proto.sh
