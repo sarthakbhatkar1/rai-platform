@@ -1,7 +1,9 @@
 # Gateway benchmarks
 
 This measures the latency the gateway adds to a model call, at fixed request
-rates, for each guardrail setup. It does not measure models: the gateway calls
+rates, for each guardrail setup. How well the guardrails themselves detect
+what they should, and how long each model takes to scan, is measured
+separately: see [guardrails/README.md](guardrails/README.md). It does not measure models: the gateway calls
 a mock model that answers after a fixed delay, and the same mock is measured
 directly as the baseline.
 

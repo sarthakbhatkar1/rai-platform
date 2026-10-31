@@ -235,6 +235,7 @@ make test             # the Python services' tests (stub models)
 make proto            # regenerate the gRPC stubs
 make build            # build every service image
 make benchmark        # the gateway's added latency (bench/README.md)
+make benchmark-guardrails  # guardrail accuracy and scan latency (bench/guardrails)
 make logs             # follow the local stack's logs
 ```
 
