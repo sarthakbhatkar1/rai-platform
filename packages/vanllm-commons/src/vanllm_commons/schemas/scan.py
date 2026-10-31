@@ -106,6 +106,20 @@ class ScanResult(BaseModel):
     result: ScannerResult = Field(..., description="The single scanner result.")
 
 
+class SegmentResult(BaseModel):
+    """Outcome for one extra content of a batch scan, across its guardrails."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    verdict: Verdict = Field(..., description="Most severe verdict for this text.")
+    triggered_rules: list[str] = Field(
+        default_factory=list, description="Rules or entities that fired for this text."
+    )
+    redacted_content: str | None = Field(
+        default=None, description="This text with sensitive spans removed, if redacted."
+    )
+
+
 class BatchScanResponse(BaseModel):
     """Aggregated response for a batch scan across many guardrail ids."""
 
@@ -113,13 +127,18 @@ class BatchScanResponse(BaseModel):
 
     turn_id: UUID = Field(..., description="Idempotency key echoed from the request.")
     results: list[ScannerResult] = Field(
-        default_factory=list, description="Per guardrail scanner results."
+        default_factory=list, description="Per guardrail results for the main content."
     )
     overall_verdict: Verdict = Field(
-        ..., description="Most severe verdict across all scanner results."
+        ...,
+        description="Most severe verdict across the main content and every extra content.",
     )
     total_latency_ms: Annotated[int, Field(ge=0)] = Field(
         ..., description="Total wall clock latency of the batch in milliseconds."
+    )
+    extra_results: list[SegmentResult] = Field(
+        default_factory=list,
+        description="One outcome per extra content in the request, in the same order.",
     )
 
 

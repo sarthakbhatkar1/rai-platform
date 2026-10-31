@@ -126,6 +126,13 @@ components:
           format: uuid
         parameters:
           type: object
+        extra_contents:
+          type: array
+          description: >
+            Further texts, such as the other messages of a conversation, each
+            scanned on its own with the same guardrails.
+          items:
+            type: string
     SingleScanRequest:
       type: object
       required: [turn_id, tenant_id, guardrail_id, content]
@@ -175,9 +182,27 @@ components:
           items:
             $ref: "#/components/schemas/ScannerResult"
         overall_verdict:
+          description: Most severe verdict across content and every extra content.
           $ref: "#/components/schemas/Verdict"
         total_latency_ms:
           type: integer
+        extra_results:
+          type: array
+          description: One outcome per extra_contents entry, in the same order.
+          items:
+            $ref: "#/components/schemas/SegmentResult"
+    SegmentResult:
+      type: object
+      required: [verdict]
+      properties:
+        verdict:
+          $ref: "#/components/schemas/Verdict"
+        triggered_rules:
+          type: array
+          items:
+            type: string
+        redacted_content:
+          type: [string, "null"]
     ScanResult:
       type: object
       required: [turn_id, result]

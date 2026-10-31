@@ -14,6 +14,7 @@ from vanllm_commons.schemas.policy import TenantPolicy
 from vanllm_commons.schemas.scan import (
     BatchScanResponse,
     ScannerResult,
+    SegmentResult,
     Verdict,
     most_severe,
 )
@@ -24,7 +25,9 @@ class MockGuardrailClient:
     """Mock guardrail client returning configurable verdicts.
 
     By default every guardrail returns PASS. Configure ``verdicts`` to map a
-    guardrail id to a verdict for deterministic block and redact scenarios.
+    guardrail id to a verdict for deterministic block and redact scenarios, or
+    ``content_verdicts`` to react to specific texts wherever they appear (the
+    main content or any extra content).
     """
 
     def __init__(
@@ -32,17 +35,25 @@ class MockGuardrailClient:
         verdicts: dict[str, Verdict] | None = None,
         *,
         redactions: dict[str, str] | None = None,
+        content_verdicts: dict[str, Verdict] | None = None,
+        content_redactions: dict[str, str] | None = None,
     ) -> None:
-        """Initialize with optional per guardrail verdict and redaction maps.
+        """Initialize with optional verdict and redaction maps.
 
         Args:
             verdicts: Guardrail id to the verdict it returns.
             redactions: Guardrail id to the redacted content it returns. Only
                 applied when that guardrail's verdict is REDACT.
+            content_verdicts: Exact text to the verdict every guardrail returns
+                for it.
+            content_redactions: Exact text to its redacted version, returned
+                when that text's verdict is REDACT.
         """
 
         self._verdicts = verdicts or {}
         self._redactions = redactions or {}
+        self._content_verdicts = content_verdicts or {}
+        self._content_redactions = content_redactions or {}
         self.calls: list[dict[str, Any]] = []
 
     async def scan_batch(
@@ -55,9 +66,11 @@ class MockGuardrailClient:
         direction: str,
         parameters: dict[str, dict[str, Any]] | None = None,
         conversation_id: UUID | None = None,
+        extra_contents: list[str] | None = None,
     ) -> BatchScanResponse:
-        """Return a batch response honoring the configured verdict map."""
+        """Return a batch response honoring the configured verdict maps."""
 
+        extra_contents = extra_contents or []
         self.calls.append(
             {
                 "turn_id": turn_id,
@@ -67,12 +80,20 @@ class MockGuardrailClient:
                 "direction": direction,
                 "parameters": parameters,
                 "conversation_id": conversation_id,
+                "extra_contents": extra_contents,
             }
         )
         results = []
         for gid in guardrail_ids:
-            verdict = self._verdicts.get(gid, Verdict.PASS)
-            redacted = self._redactions.get(gid) if verdict is Verdict.REDACT else None
+            verdict = most_severe(
+                [
+                    self._verdicts.get(gid, Verdict.PASS),
+                    self._content_verdicts.get(content, Verdict.PASS),
+                ]
+            )
+            redacted = None
+            if verdict is Verdict.REDACT:
+                redacted = self._redactions.get(gid) or self._content_redactions.get(content)
             results.append(
                 ScannerResult(
                     guardrail_id=gid,
@@ -83,12 +104,28 @@ class MockGuardrailClient:
                     latency_ms=5,
                 )
             )
-        overall = most_severe([r.verdict for r in results])
+        extra_results = []
+        for text in extra_contents:
+            verdict = self._content_verdicts.get(text, Verdict.PASS)
+            extra_results.append(
+                SegmentResult(
+                    verdict=verdict,
+                    redacted_content=(
+                        self._content_redactions.get(text)
+                        if verdict is Verdict.REDACT
+                        else None
+                    ),
+                )
+            )
+        overall = most_severe(
+            [r.verdict for r in results] + [s.verdict for s in extra_results]
+        )
         return BatchScanResponse(
             turn_id=turn_id,
             results=results,
             overall_verdict=overall,
             total_latency_ms=5 * len(results),
+            extra_results=extra_results,
         )
 
     async def close(self) -> None:

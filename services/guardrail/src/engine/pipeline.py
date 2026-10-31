@@ -19,12 +19,14 @@ from vanllm_commons.logging import get_logger
 from vanllm_commons.schemas.scan import (
     BatchScanResponse,
     ScannerResult,
+    SegmentResult,
     Verdict,
+    most_severe,
 )
 from vanllm_commons.tracing import SpanAttr, get_tracer
 
 from src.cache.result_cache import ResultCache
-from src.engine.decision import aggregate_verdict
+from src.engine.decision import aggregate_verdict, merge_redactions
 from src.registry.registry import ScannerRegistry
 
 _log = get_logger(__name__)
@@ -62,6 +64,7 @@ class ScanPipeline:
         content: str,
         direction: str,
         parameters: dict[str, dict[str, Any]] | None = None,
+        extra_contents: list[str] | None = None,
     ) -> BatchScanResponse:
         """Run a batch of guardrails concurrently and aggregate the verdict.
 
@@ -72,12 +75,17 @@ class ScanPipeline:
             content: Text to scan.
             direction: input or output.
             parameters: Optional per guardrail parameter overrides.
+            extra_contents: Further texts, such as the other messages of a
+                conversation, each scanned on its own with the same guardrails.
 
         Returns:
-            A :class:`BatchScanResponse` with per scanner results.
+            A :class:`BatchScanResponse` with per scanner results for content,
+            one segment result per extra content, and an overall verdict that
+            covers all of them.
         """
 
         parameters = parameters or {}
+        extra_contents = extra_contents or []
         start = time.perf_counter()
 
         with _tracer.start_as_current_span("guardrail.run_batch") as span:
@@ -85,7 +93,57 @@ class ScanPipeline:
             span.set_attribute(SpanAttr.TURN_ID, str(turn_id))
             span.set_attribute(SpanAttr.DIRECTION, direction)
 
-            results = await asyncio.gather(
+            per_text = await asyncio.gather(
+                *[
+                    self._run_text(
+                        tenant_id=tenant_id,
+                        guardrail_ids=guardrail_ids,
+                        content=text,
+                        direction=direction,
+                        parameters=parameters,
+                    )
+                    for text in [content, *extra_contents]
+                ]
+            )
+            results, extra = per_text[0], per_text[1:]
+            extra_results = [
+                SegmentResult(
+                    verdict=aggregate_verdict(text_results),
+                    triggered_rules=sorted(
+                        {rule for r in text_results for rule in r.triggered_rules}
+                    ),
+                    redacted_content=merge_redactions(text_results, text),
+                )
+                for text, text_results in zip(extra_contents, extra, strict=True)
+            ]
+
+            overall = most_severe(
+                [aggregate_verdict(results), *(s.verdict for s in extra_results)]
+            )
+            total_latency_ms = int((time.perf_counter() - start) * 1000)
+            span.set_attribute(SpanAttr.VERDICT, overall.value)
+
+        return BatchScanResponse(
+            turn_id=turn_id,
+            results=results,
+            overall_verdict=overall,
+            total_latency_ms=total_latency_ms,
+            extra_results=extra_results,
+        )
+
+    async def _run_text(
+        self,
+        *,
+        tenant_id: str,
+        guardrail_ids: list[str],
+        content: str,
+        direction: str,
+        parameters: dict[str, dict[str, Any]],
+    ) -> list[ScannerResult]:
+        """Run every guardrail concurrently over one text."""
+
+        return list(
+            await asyncio.gather(
                 *[
                     self._run_one(
                         tenant_id=tenant_id,
@@ -97,16 +155,6 @@ class ScanPipeline:
                     for gid in guardrail_ids
                 ]
             )
-
-            overall = aggregate_verdict(results)
-            total_latency_ms = int((time.perf_counter() - start) * 1000)
-            span.set_attribute(SpanAttr.VERDICT, overall.value)
-
-        return BatchScanResponse(
-            turn_id=turn_id,
-            results=results,
-            overall_verdict=overall,
-            total_latency_ms=total_latency_ms,
         )
 
     async def _run_one(

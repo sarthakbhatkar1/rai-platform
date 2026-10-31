@@ -20,7 +20,7 @@ from vanllm_commons.errors import (
 )
 from vanllm_commons.logging import get_logger
 from vanllm_commons.schemas.policy import FailMode, TenantPolicy
-from vanllm_commons.schemas.scan import ScannerResult, Verdict
+from vanllm_commons.schemas.scan import ScannerResult, SegmentResult, Verdict
 from vanllm_commons.tracing import SpanAttr, get_tracer
 
 from src.api.schemas import ChatResponse, VanLLMMeta
@@ -42,17 +42,21 @@ class TurnRequest:
     messages: list[dict[str, str]]
     model: str
 
-    def last_user_content(self) -> str:
-        """Return the content of the most recent user message.
+    def primary_index(self) -> int:
+        """Return the index of the message the turn is about.
+
+        That is the most recent user message, or the last message when there is
+        no user message. Every other message is scanned too; this one is the
+        main content of the scan request.
 
         Returns:
-            The last user message content, or an empty string if none exists.
+            An index into messages, or -1 when there are no messages.
         """
 
-        for message in reversed(self.messages):
-            if message.get("role") == "user":
-                return message.get("content", "")
-        return ""
+        for index in range(len(self.messages) - 1, -1, -1):
+            if self.messages[index].get("role") == "user":
+                return index
+        return len(self.messages) - 1
 
 
 @dataclass
@@ -64,6 +68,10 @@ class GuardrailOutcome:
     redacted_content: str | None = None
     triggered_rules: list[str] = field(default_factory=list)
     latency_ms: int = 0
+    extra_results: list[SegmentResult] = field(default_factory=list)
+    # Input scans only: message index to its redacted text, for every message
+    # a guardrail redacted. Applied before the model sees the conversation.
+    message_redactions: dict[int, str] = field(default_factory=dict)
 
     @property
     def is_block(self) -> bool:
@@ -100,19 +108,34 @@ class GuardrailGate:
             policy: The active tenant policy, source of scanner parameters.
             guardrail_ids: Input guardrails to run, may be empty.
 
+        Every message is scanned, not only the latest user message: the model
+        sees the whole conversation, and the caller controls all of it, so an
+        injection can sit in the system prompt or any earlier turn.
+
         Returns:
-            The input :class:`GuardrailOutcome`.
+            The input :class:`GuardrailOutcome`, with a redaction for each
+            message a guardrail redacted.
         """
 
-        return await self.scan(
+        primary = request.primary_index()
+        others = [i for i in range(len(request.messages)) if i != primary]
+        content = request.messages[primary].get("content", "") if primary >= 0 else ""
+        outcome = await self.scan(
             turn_id=request.turn_id,
             tenant_id=request.tenant_id,
             conversation_id=request.conversation_id,
             guardrail_ids=guardrail_ids,
-            content=request.last_user_content(),
+            content=content,
             direction="input",
             parameters=policy.guardrail_parameters("input"),
+            extra_contents=[request.messages[i].get("content", "") for i in others],
         )
+        if outcome.redacted_content is not None and primary >= 0:
+            outcome.message_redactions[primary] = outcome.redacted_content
+        for index, segment in zip(others, outcome.extra_results, strict=False):
+            if segment.redacted_content is not None:
+                outcome.message_redactions[index] = segment.redacted_content
+        return outcome
 
     async def scan_output(
         self, request: TurnRequest, policy: TenantPolicy, completion: dict
@@ -152,6 +175,7 @@ class GuardrailGate:
         direction: str,
         parameters: dict[str, dict] | None = None,
         conversation_id: UUID | None = None,
+        extra_contents: list[str] | None = None,
     ) -> GuardrailOutcome:
         """Scan content, applying the circuit breaker and fail mode.
 
@@ -163,6 +187,7 @@ class GuardrailGate:
             direction: input or output.
             parameters: Optional per guardrail parameters.
             conversation_id: Conversation the turn belongs to, for audit.
+            extra_contents: Further texts scanned on their own in the same call.
 
         Returns:
             A :class:`GuardrailOutcome`. When the guardrail service is
@@ -185,6 +210,7 @@ class GuardrailGate:
                     direction=direction,
                     parameters=parameters,
                     conversation_id=conversation_id,
+                    extra_contents=extra_contents,
                 )
             except (CircuitOpenError, UpstreamUnavailableError, GuardrailError) as exc:
                 # GuardrailError covers non transport failures such as an
@@ -198,6 +224,8 @@ class GuardrailGate:
                 triggered.extend(result.triggered_rules)
                 if result.redacted_content is not None:
                     redacted = result.redacted_content
+            for segment in response.extra_results:
+                triggered.extend(segment.triggered_rules)
             span.set_attribute(SpanAttr.VERDICT, response.overall_verdict.value)
             return GuardrailOutcome(
                 verdict=response.overall_verdict,
@@ -205,6 +233,7 @@ class GuardrailGate:
                 redacted_content=redacted,
                 triggered_rules=triggered,
                 latency_ms=response.total_latency_ms,
+                extra_results=list(response.extra_results),
             )
 
     def _degraded_outcome(self, exc: Exception) -> GuardrailOutcome:
@@ -235,13 +264,15 @@ class LLMInvoker:
         self._client = client
         self._breaker = breaker
 
-    async def invoke(self, request: TurnRequest, *, content_override: str | None = None) -> dict:
+    async def invoke(
+        self, request: TurnRequest, *, redactions: dict[int, str] | None = None
+    ) -> dict:
         """Call the model through the circuit breaker.
 
         Args:
             request: The normalized turn request.
-            content_override: Optional content to substitute for the last user
-                message, used to send redacted input to the model.
+            redactions: Message index to redacted text, applied so the model
+                only sees the redacted versions of those messages.
 
         Returns:
             The OpenAI shaped completion.
@@ -252,8 +283,8 @@ class LLMInvoker:
         """
 
         messages = request.messages
-        if content_override is not None:
-            messages = self._with_override(messages, content_override)
+        if redactions:
+            messages = self._with_redactions(messages, redactions)
         try:
             return await self._breaker.call(
                 self._client.chat_completion,
@@ -267,16 +298,14 @@ class LLMInvoker:
             ) from exc
 
     @staticmethod
-    def _with_override(
-        messages: list[dict[str, str]], content: str
+    def _with_redactions(
+        messages: list[dict[str, str]], redactions: dict[int, str]
     ) -> list[dict[str, str]]:
-        """Return a copy of messages with the last user message replaced."""
+        """Return a copy of messages with the given messages' text replaced."""
 
         copied = [dict(m) for m in messages]
-        for message in reversed(copied):
-            if message.get("role") == "user":
-                message["content"] = content
-                break
+        for index, text in redactions.items():
+            copied[index]["content"] = text
         return copied
 
     @staticmethod

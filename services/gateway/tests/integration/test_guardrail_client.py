@@ -105,3 +105,21 @@ async def test_startup_refuses_to_run_without_service_tokens() -> None:
     with pytest.raises(RuntimeError, match="GATEWAY_GUARDRAIL_SERVICE_TOKEN"):
         async with app.router.lifespan_context(app):
             pass
+
+
+async def test_response_missing_extra_results_is_rejected(fake) -> None:
+    """An older guardrail ignores extra_contents and returns no results for
+    them; the client must not treat those messages as scanned.
+    """
+
+    _servicer, client = fake  # the fake server never returns extra_results
+    with pytest.raises(GuardrailError) as caught:
+        await client.scan_batch(
+            turn_id=uuid4(),
+            tenant_id="t1",
+            guardrail_ids=["pii-v1"],
+            content="hi",
+            direction="input",
+            extra_contents=["an earlier message"],
+        )
+    assert caught.value.code == "guardrail_incomplete_scan"

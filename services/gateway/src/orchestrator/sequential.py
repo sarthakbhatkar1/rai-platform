@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from vanllm_commons.logging import get_logger
 from vanllm_commons.schemas.policy import TenantPolicy
-from vanllm_commons.schemas.scan import Verdict
 
 from src.api.schemas import ChatResponse
 from src.orchestrator.assembler import (
@@ -63,13 +62,10 @@ class SequentialOrchestrator:
                 execution_mode=_MODE,
             )
 
-        # Send redacted content to the model when the input was redacted.
-        override = (
-            input_outcome.redacted_content
-            if input_outcome.verdict is Verdict.REDACT
-            else None
+        # The model only sees the redacted version of every redacted message.
+        completion = await self._invoker.invoke(
+            request, redactions=input_outcome.message_redactions
         )
-        completion = await self._invoker.invoke(request, content_override=override)
 
         output_outcome = await self._gate.scan_output(request, policy, completion)
         if output_outcome.is_block:

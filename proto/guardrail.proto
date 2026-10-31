@@ -44,6 +44,12 @@ message BatchScanRequest {
   // Conversation this turn belongs to, used to correlate audit events. Empty
   // when the caller has no conversation context.
   string conversation_id = 7;
+  // Further texts scanned in the same call, each on its own, with the same
+  // guardrails. The gateway sends every other message of the conversation
+  // here, because the model sees all of them and an attack can sit in any.
+  // Each is scanned separately (not joined) so classifiers with an input
+  // length limit see every message from its start.
+  repeated string extra_contents = 8;
 }
 
 // Result for a single guardrail id.
@@ -57,12 +63,25 @@ message ScannerResult {
   int32 latency_ms = 7;
 }
 
+// Outcome for one of the request's extra_contents, in the same order.
+message SegmentResult {
+  // Most severe verdict across the guardrails for this text.
+  Verdict verdict = 1;
+  repeated string triggered_rules = 2;
+  string redacted_content = 3;
+  bool has_redacted_content = 4;
+}
+
 // Aggregated batch scan response.
 message BatchScanResponse {
   string turn_id = 1;
+  // Per guardrail results for the request's content field.
   repeated ScannerResult results = 2;
+  // Most severe verdict across content and every extra_contents entry.
   Verdict overall_verdict = 3;
   int32 total_latency_ms = 4;
+  // One entry per request extra_contents entry, in the same order.
+  repeated SegmentResult extra_results = 5;
 }
 
 // Health probe request and response for gRPC level readiness checks.

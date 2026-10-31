@@ -8,7 +8,9 @@ the gateway at it instead of LiteLLM:
 
 It echoes the latest user message, so callers can see exactly what reached the
 model (for example, whether input redaction applied). If the message contains
-LEAK_SSN, the reply includes a fake US SSN, to exercise output scanning.
+LEAK_SSN, the reply includes a fake US SSN, to exercise output scanning. If
+it contains ECHO_ALL, the reply lists every message it received, so callers
+can check what reached the model from earlier turns.
 
 Standard library only, so it runs wherever Python does.
 """
@@ -25,6 +27,7 @@ from typing import Any
 # A syntactically valid but fake SSN (the 000 area number is never issued).
 _FAKE_SSN = "000-12-3456"
 _LEAK_TRIGGER = "LEAK_SSN"
+_ECHO_ALL_TRIGGER = "ECHO_ALL"
 
 
 def build_completion(request: dict[str, Any]) -> dict[str, Any]:
@@ -42,6 +45,8 @@ def build_completion(request: dict[str, Any]) -> dict[str, Any]:
         (m.get("content", "") for m in reversed(messages) if m.get("role") == "user"), ""
     )
     reply = f"echo: {user_text}"
+    if _ECHO_ALL_TRIGGER in user_text:
+        reply = "echo all: " + " | ".join(m.get("content", "") for m in messages)
     if _LEAK_TRIGGER in user_text:
         reply += f" The SSN on file is {_FAKE_SSN}."
     return {

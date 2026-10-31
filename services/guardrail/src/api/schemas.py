@@ -49,6 +49,11 @@ class BatchScanHTTPRequest(BaseModel):
         default_factory=dict,
         description="Optional per guardrail parameter overrides keyed by id.",
     )
+    extra_contents: list[str] = Field(
+        default_factory=list,
+        description="Further texts, such as other conversation messages, scanned "
+        "on their own with the same guardrails.",
+    )
 
 
 class SingleScanHTTPRequest(BaseModel):

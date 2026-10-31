@@ -99,11 +99,14 @@ class AuditEmitter:
         direction: str,
         content: str,
         response: BatchScanResponse,
+        extra_contents: list[str] | None = None,
     ) -> None:
         """Schedule the audit event for one batch scan.
 
         Shared by the REST and gRPC transports so every scan is audited the same
-        way regardless of how it arrived.
+        way regardless of how it arrived. One event covers the whole call,
+        including any extra contents, so auditing a conversation does not
+        re-record its history once per message.
 
         Args:
             tenant_id: Owning tenant identifier.
@@ -112,19 +115,25 @@ class AuditEmitter:
             direction: input or output.
             content: Scanned content, hashed before sending.
             response: The batch scan response being audited.
+            extra_contents: Further texts scanned in the same call; included in
+                the hash, and their triggered rules are recorded.
         """
 
         triggered: list[str] = []
         for result in response.results:
             triggered.extend(result.triggered_rules)
+        for segment in response.extra_results:
+            triggered.extend(segment.triggered_rules)
+        # A record separator keeps ["ab", "c"] and ["a", "bc"] distinct.
+        hashed = "\x1e".join([content, *(extra_contents or [])])
         self.emit(
             tenant_id=tenant_id,
             conversation_id=conversation_id or uuid4(),
             turn_id=response.turn_id,
             direction=AuditDirection(direction),
             verdict=response.overall_verdict,
-            triggered_rules=triggered,
-            content=content,
+            triggered_rules=sorted(set(triggered)),
+            content=hashed,
             latency_ms=response.total_latency_ms,
         )
 

@@ -19,6 +19,7 @@ from vanllm_commons.logging import get_logger
 from vanllm_commons.schemas.scan import (
     BatchScanResponse,
     ScannerResult,
+    SegmentResult,
     Verdict,
 )
 
@@ -83,6 +84,7 @@ class GuardrailClient:
         direction: str,
         parameters: dict[str, dict] | None = None,
         conversation_id: UUID | None = None,
+        extra_contents: list[str] | None = None,
     ) -> BatchScanResponse:
         """Run a batch scan over gRPC.
 
@@ -94,14 +96,18 @@ class GuardrailClient:
             direction: input or output.
             parameters: Optional per guardrail parameter overrides.
             conversation_id: Conversation the turn belongs to, for audit.
+            extra_contents: Further texts, each scanned on its own.
 
         Returns:
             The aggregated batch scan response.
 
         Raises:
             UpstreamUnavailableError: If the guardrail service is unreachable.
-            GuardrailError: If the call fails for another reason.
+            GuardrailError: If the call fails for another reason, or the
+                response does not cover every extra content.
         """
+
+        extra_contents = extra_contents or []
 
         self._ensure_stub()
         assert self._pb2 is not None and self._stub is not None
@@ -121,6 +127,7 @@ class GuardrailClient:
             direction=_DIRECTION_TO_PROTO.get(direction, 1),
             params=params,
             conversation_id=str(conversation_id) if conversation_id else "",
+            extra_contents=extra_contents,
         )
         try:
             response = await self._stub.ScanBatch(
@@ -148,6 +155,16 @@ class GuardrailClient:
                 f"guardrail scan failed: {exc.details()}", code="guardrail_rpc_error"
             ) from exc
 
+        if len(response.extra_results) != len(extra_contents):
+            # An older guardrail ignores extra_contents (an unknown proto field)
+            # and returns no results for them. Treating that as a clean scan
+            # would let unscanned messages through, so fail instead and let
+            # the tenant fail mode decide.
+            raise GuardrailError(
+                f"guardrail returned {len(response.extra_results)} results for "
+                f"{len(extra_contents)} extra contents",
+                code="guardrail_incomplete_scan",
+            )
         return self._to_schema(response)
 
     @staticmethod
@@ -172,6 +189,14 @@ class GuardrailClient:
                 response.overall_verdict, Verdict.BLOCK
             ),
             total_latency_ms=response.total_latency_ms,
+            extra_results=[
+                SegmentResult(
+                    verdict=_PROTO_TO_VERDICT.get(s.verdict, Verdict.BLOCK),
+                    triggered_rules=list(s.triggered_rules),
+                    redacted_content=s.redacted_content if s.has_redacted_content else None,
+                )
+                for s in response.extra_results
+            ],
         )
 
     async def close(self) -> None:

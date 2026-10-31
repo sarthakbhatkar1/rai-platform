@@ -46,6 +46,7 @@ async def scan_batch(request: Request, body: BatchScanHTTPRequest) -> BatchScanR
         content=body.content,
         direction=body.direction.value,
         parameters=body.parameters,
+        extra_contents=body.extra_contents,
     )
 
     emitter.emit_batch(
@@ -53,6 +54,7 @@ async def scan_batch(request: Request, body: BatchScanHTTPRequest) -> BatchScanR
         conversation_id=body.conversation_id,
         direction=body.direction.value,
         content=body.content,
+        extra_contents=body.extra_contents,
         response=response,
     )
     return response

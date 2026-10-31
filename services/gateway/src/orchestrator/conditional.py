@@ -19,7 +19,7 @@ import contextlib
 
 from vanllm_commons.logging import get_logger
 from vanllm_commons.schemas.policy import TenantPolicy
-from vanllm_commons.schemas.scan import Verdict, most_severe
+from vanllm_commons.schemas.scan import most_severe
 
 from src.api.schemas import ChatResponse
 from src.orchestrator.assembler import (
@@ -104,12 +104,9 @@ class ConditionalOrchestrator:
         input_outcome = self._combine(accumulated)
 
         if completion is None:
-            override = (
-                input_outcome.redacted_content
-                if input_outcome.verdict is Verdict.REDACT
-                else None
+            completion = await self._invoker.invoke(
+                request, redactions=input_outcome.message_redactions
             )
-            completion = await self._invoker.invoke(request, content_override=override)
 
         output_outcome = await self._gate.scan_output(request, policy, completion)
         if output_outcome.is_block:
@@ -137,15 +134,18 @@ class ConditionalOrchestrator:
         verdict = most_severe([o.verdict for o in outcomes])
         triggered: list[str] = []
         redacted: str | None = None
+        redactions: dict[int, str] = {}
         latency = 0
         for outcome in outcomes:
             triggered.extend(outcome.triggered_rules)
             latency += outcome.latency_ms
             if outcome.redacted_content is not None:
                 redacted = outcome.redacted_content
+            redactions.update(outcome.message_redactions)
         return GuardrailOutcome(
             verdict=verdict,
             redacted_content=redacted,
             triggered_rules=triggered,
             latency_ms=latency,
+            message_redactions=redactions,
         )

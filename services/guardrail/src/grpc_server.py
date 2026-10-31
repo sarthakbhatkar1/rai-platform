@@ -101,12 +101,14 @@ async def serve_grpc(
                 content=request.content,
                 direction=direction,
                 parameters=params,
+                extra_contents=list(request.extra_contents),
             )
             emitter.emit_batch(
                 tenant_id=request.tenant_id,
                 conversation_id=_parse_uuid(request.conversation_id),
                 direction=direction,
                 content=request.content,
+                extra_contents=list(request.extra_contents),
                 response=result,
             )
             return pb2.BatchScanResponse(
@@ -124,6 +126,15 @@ async def serve_grpc(
                         latency_ms=r.latency_ms,
                     )
                     for r in result.results
+                ],
+                extra_results=[
+                    pb2.SegmentResult(
+                        verdict=_VERDICT_TO_PROTO[s.verdict],
+                        triggered_rules=list(s.triggered_rules),
+                        redacted_content=s.redacted_content or "",
+                        has_redacted_content=s.redacted_content is not None,
+                    )
+                    for s in result.extra_results
                 ],
             )
 
