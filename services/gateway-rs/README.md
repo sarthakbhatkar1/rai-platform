@@ -22,7 +22,13 @@ print(reply.headers["x-vanllm-input-verdict"], reply.parse().choices[0].message.
 ```
 
 A blocked request raises `openai.BadRequestError` with code
-`content_policy_violation`. Streaming is not supported yet.
+`content_policy_violation`.
+
+Streaming (`stream=True`) works too. The reply is held back and released in
+windows of about 256 characters (`GATEWAY_STREAM_WINDOW_CHARS`), each scanned
+with the text before it (`GATEWAY_STREAM_CONTEXT_CHARS`), so PII is redacted
+even when it arrives split across events. A window that is blocked ends the
+stream, and the SDK raises `openai.APIError`. See `src/streaming.rs`.
 
 ## Layout
 
@@ -30,6 +36,7 @@ A blocked request raises `openai.BadRequestError` with code
 |---|---|
 | `src/api.rs` | Routes, API key authentication, health probes |
 | `src/orchestrator.rs` | Guardrail gate, model call, the three execution modes, response assembly |
+| `src/streaming.rs` | Streamed replies, released in scanned windows |
 | `src/clients/` | Guardrail (gRPC), management (HTTP), and model (HTTP) clients |
 | `src/policy_cache.rs` | Tenant policies with Redis pub/sub invalidation and a TTL |
 | `src/rate_limiter.rs` | Per tenant RPM and TPM limits (Redis Lua, shared with the Python gateway) |

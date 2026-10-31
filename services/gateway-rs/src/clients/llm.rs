@@ -36,6 +36,9 @@ pub struct Passthrough {
 #[derive(Clone, Debug)]
 pub struct LlmClient {
     http: reqwest::Client,
+    /// For streamed replies: no limit on the whole reply, only on each read,
+    /// so a long generation is not cut off while it is still flowing.
+    stream_http: reqwest::Client,
     chat_url: Url,
 }
 
@@ -43,6 +46,11 @@ impl LlmClient {
     pub fn new(base_url: &str, timeout: Duration) -> Result<Self, String> {
         let http = super::http_client()
             .timeout(timeout)
+            .build()
+            .map_err(|e| e.to_string())?;
+        let stream_http = super::http_client()
+            .connect_timeout(timeout)
+            .read_timeout(timeout)
             .build()
             .map_err(|e| e.to_string())?;
         // Appended to the base URL's path, so a base URL with a path prefix
@@ -53,7 +61,11 @@ impl LlmClient {
             .map_err(|()| format!("{base_url} cannot be a base URL"))?
             .pop_if_empty()
             .extend(["v1", "chat", "completions"]);
-        Ok(Self { http, chat_url })
+        Ok(Self {
+            http,
+            stream_http,
+            chat_url,
+        })
     }
 
     /// Send a chat completions request body and return the OpenAI shaped
@@ -63,13 +75,44 @@ impl LlmClient {
         body: &Value,
         turn_id: Uuid,
     ) -> Result<Value, GatewayError> {
-        let unavailable = |message: String| GatewayError::UpstreamUnavailable {
-            target: TARGET,
-            message,
-            retry_after_seconds: RETRY_AFTER_SECONDS,
-        };
-        let response = self
-            .http
+        let response = self.send(&self.http, body, turn_id).await?;
+        response
+            .json()
+            .await
+            .map_err(|e| unavailable(format!("litellm transport error: {e}")))
+    }
+
+    /// Send a streaming chat completions request and return the response
+    /// once the model has started answering. Its body is the server sent
+    /// events stream.
+    pub async fn chat_completion_stream(
+        &self,
+        body: &Value,
+        turn_id: Uuid,
+    ) -> Result<reqwest::Response, GatewayError> {
+        let response = self.send(&self.stream_http, body, turn_id).await?;
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if !content_type.starts_with("text/event-stream") {
+            return Err(unavailable(format!(
+                "litellm answered a streaming request with {content_type:?}, not an event stream"
+            )));
+        }
+        Ok(response)
+    }
+
+    /// POST the body and check the status: a rejection is passed back as it
+    /// came, any other failure is an outage.
+    async fn send(
+        &self,
+        http: &reqwest::Client,
+        body: &Value,
+        turn_id: Uuid,
+    ) -> Result<reqwest::Response, GatewayError> {
+        let response = http
             .post(self.chat_url.clone())
             .header("x-idempotency-key", turn_id.to_string())
             .json(body)
@@ -90,10 +133,15 @@ impl LlmClient {
         if !status.is_success() {
             return Err(unavailable(format!("litellm returned {}", status.as_u16())));
         }
-        response
-            .json()
-            .await
-            .map_err(|e| unavailable(format!("litellm transport error: {e}")))
+        Ok(response)
+    }
+}
+
+fn unavailable(message: String) -> GatewayError {
+    GatewayError::UpstreamUnavailable {
+        target: TARGET,
+        message,
+        retry_after_seconds: RETRY_AFTER_SECONDS,
     }
 }
 

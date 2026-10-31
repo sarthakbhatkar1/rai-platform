@@ -91,16 +91,51 @@ Decided while building it:
   model's status and error unchanged, instead of a 503 that SDKs would retry.
   It does not count as a circuit breaker failure: otherwise one caller's bad
   requests would cut off every tenant. This applies on every route.
-- `stream: true` returns 400 until the streaming milestone.
+- `stream: true` returned 400 until milestone 3.
 - The tenant header becomes optional on the VanLLM routes too: with only a
   key, the tenant is the one the key belongs to.
 - Known gap: tool call arguments in assistant messages and in replies are not
   scanned yet. They belong with the agent and MCP work in Phase 3.
 
+### Milestone 3: streaming
+
+`stream: true` on the OpenAI route streams the reply as server sent events,
+with the output scanned before it reaches the caller:
+
+- The input side is unchanged: a blocked input is a plain 400 before any
+  streaming starts, and all three execution modes work as they do without
+  streaming (in parallel mode the model starts streaming while the input is
+  scanned, and nothing is released until the scan passes).
+- Each choice's text is held back and released in windows of about
+  `GATEWAY_STREAM_WINDOW_CHARS` characters (default 256). A window ends at a
+  sentence end, else a space, in its second half, so a token such as an email
+  address or an SSN is not split between windows.
+- Each window is scanned together with the last `GATEWAY_STREAM_CONTEXT_CHARS`
+  (default 128) characters already released, so a phrase spanning a window
+  boundary is still seen whole. A redaction is applied to the window before
+  it is released. If a redaction reaches into the already released context,
+  the window is rescanned and redacted on its own.
+- A blocked window, or a guardrail that cannot answer under fail closed,
+  stops the stream with an OpenAI style error event. The OpenAI Python SDK
+  raises it as `openai.APIError` (the status was already 200), after
+  delivering the text released before it.
+- Roles, tool calls, finish reasons, and usage are passed on in order, each
+  after the text it follows. With no output guardrails, the model's stream
+  passes through untouched.
+- The output verdict is recorded once per stream, and summarised in an SSE
+  comment before `[DONE]` (ignored by clients, useful when debugging); the
+  input verdict is in the response headers.
+- Streamed replies have no overall time limit, only a limit between reads
+  (`GATEWAY_LITELLM_TIMEOUT_SECONDS`), so long generations are not cut off.
+
+The tradeoff, accepted: text already released cannot be recalled, so a
+problem found late in a reply stops it part way, and the caller waits for a
+window to fill before seeing the first text. A smaller window shows text
+sooner at the cost of more scans, each with less to go on.
+
 ### Later milestones
 
-In rough order: streaming with windowed output scanning, scoped keys with
-budgets, routing with retries and fallbacks, usage and cost tracking from real
+In rough order: scoped keys with budgets, routing with retries and fallbacks, usage and cost tracking from real
 token counts, an in-gateway key cache (threat model G10), request size limits
 (G12), and TLS between services (G2).
 

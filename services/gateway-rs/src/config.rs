@@ -36,6 +36,13 @@ pub struct Settings {
     pub policy_cache_ttl: Duration,
     pub policy_invalidation_channel_prefix: String,
 
+    /// Streamed replies are released in windows of about this many
+    /// characters, each scanned before it is sent.
+    pub stream_window_chars: usize,
+    /// How much already released text each window is scanned with, so
+    /// something spanning a window boundary is still seen whole.
+    pub stream_context_chars: usize,
+
     /// Header carrying the caller's API key.
     pub api_key_header: String,
     /// Server side secret mixed into API key hashes.
@@ -91,12 +98,22 @@ impl Settings {
                 "vanllm:policy:invalidated:",
             ),
 
+            stream_window_chars: env.parse("STREAM_WINDOW_CHARS", 256, "positive integer")?,
+            stream_context_chars: env.parse("STREAM_CONTEXT_CHARS", 128, "integer")?,
+
             api_key_header: env
                 .string("API_KEY_HEADER", "x-vanllm-key")
                 .to_ascii_lowercase(),
             api_key_pepper: env.string("API_KEY_PEPPER", ""),
         };
         settings.require_tokens()?;
+        if settings.stream_window_chars == 0 {
+            return Err(ConfigError::Invalid {
+                name: "GATEWAY_STREAM_WINDOW_CHARS".into(),
+                value: "0".into(),
+                kind: "positive integer",
+            });
+        }
         Ok(settings)
     }
 
