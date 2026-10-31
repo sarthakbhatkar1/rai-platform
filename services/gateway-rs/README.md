@@ -45,6 +45,22 @@ Another model raises `openai.PermissionDeniedError` (code
 `openai.RateLimitError`. Only this gateway enforces scopes, so the Python
 gateway refuses scoped keys. See ADR 005, milestone 4.
 
+Every model call's tokens are recorded, streamed replies included, and
+management prices them at the model's price:
+
+```bash
+curl -X PUT http://localhost:8003/v1/prices/gpt-4o-mini \
+  -H "Authorization: Bearer $MANAGEMENT_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"input_usd_per_mtok": "0.15", "output_usd_per_mtok": "0.6"}'
+curl "http://localhost:8003/v1/usage?tenant_id=acme&group_by=key,day" \
+  -H "Authorization: Bearer $MANAGEMENT_ADMIN_TOKEN"
+```
+
+Events go to management in batches (`GATEWAY_USAGE_FLUSH_INTERVAL_SECONDS`,
+`GATEWAY_USAGE_QUEUE_SIZE`); any that cannot be delivered are counted in
+`vanllm_usage_dropped_total`. See ADR 005, milestone 5, and `src/usage.rs`.
+
 ## Layout
 
 | Path | What it does |
@@ -52,6 +68,7 @@ gateway refuses scoped keys. See ADR 005, milestone 4.
 | `src/api.rs` | Routes, API key authentication, health probes |
 | `src/orchestrator.rs` | Guardrail gate, model call, the three execution modes, response assembly |
 | `src/streaming.rs` | Streamed replies, released in scanned windows |
+| `src/usage.rs` | Usage metering and delivery to management |
 | `src/clients/` | Guardrail (gRPC), management (HTTP), and model (HTTP) clients |
 | `src/policy_cache.rs` | Tenant policies with Redis pub/sub invalidation and a TTL |
 | `src/rate_limiter.rs` | Per tenant RPM and TPM limits (Redis Lua, shared with the Python gateway) |

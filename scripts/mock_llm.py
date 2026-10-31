@@ -14,7 +14,11 @@ can check what reached the model from earlier turns.
 
 With "stream": true it answers with server sent events, the reply split into
 five character pieces, so tokens such as the fake SSN arrive split across
-events, as they do from real models.
+events, as they do from real models. With stream_options.include_usage, the
+last event before [DONE] carries the usage, as OpenAI sends it.
+
+Usage counts one token per word: the prompt's words across every message,
+and the reply's words.
 
 Standard library only, so it runs wherever Python does.
 """
@@ -65,7 +69,19 @@ def build_completion(request: dict[str, Any]) -> dict[str, Any]:
                 "finish_reason": "stop",
             }
         ],
-        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        "usage": _usage(messages, reply),
+    }
+
+
+def _usage(messages: list[dict[str, Any]], reply: str) -> dict[str, int]:
+    """One token per word, so callers can predict the counts."""
+
+    prompt = sum(len(str(m.get("content") or "").split()) for m in messages)
+    completion = len(reply.split())
+    return {
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "total_tokens": prompt + completion,
     }
 
 
@@ -90,11 +106,12 @@ class _Handler(BaseHTTPRequestHandler):
             return
         completion = build_completion(body)
         if body.get("stream"):
-            self._stream(completion)
+            include_usage = (body.get("stream_options") or {}).get("include_usage") is True
+            self._stream(completion, include_usage=include_usage)
         else:
             self._send(200, completion)
 
-    def _stream(self, completion: dict[str, Any]) -> None:
+    def _stream(self, completion: dict[str, Any], *, include_usage: bool) -> None:
         """Send a completion as an OpenAI style event stream."""
 
         self.send_response(200)
@@ -116,6 +133,9 @@ class _Handler(BaseHTTPRequestHandler):
         for start in range(0, len(text), 5):
             event({"content": text[start : start + 5]})
         event({}, finish="stop")
+        if include_usage:
+            chunk = {**meta, "choices": [], "usage": completion["usage"]}
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
 

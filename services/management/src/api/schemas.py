@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -252,3 +253,82 @@ class HealthResponse(BaseModel):
 
     status: str
     details: dict[str, bool] = Field(default_factory=dict)
+
+
+UsdPerMtok = Annotated[Decimal, Field(ge=0, max_digits=20, decimal_places=9)]
+
+
+class PriceRequest(BaseModel):
+    """A model's price, in USD per million tokens."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    input_usd_per_mtok: UsdPerMtok
+    output_usd_per_mtok: UsdPerMtok
+
+
+class PriceResponse(BaseModel):
+    """A model's price. Amounts are decimal strings, so they stay exact."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: str
+    input_usd_per_mtok: Decimal
+    output_usd_per_mtok: Decimal
+    updated_at: datetime
+
+
+TokenCount = Annotated[int, Field(ge=0, le=100_000_000)]
+
+
+class UsageEventRequest(BaseModel):
+    """The tokens one model call used, as the gateway saw them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: UUID = Field(..., description="Chosen by the gateway; a repeat is ignored.")
+    tenant_id: str = Field(..., min_length=1, max_length=64)
+    key_id: UUID | None = None
+    turn_id: UUID
+    model: str = Field(..., min_length=1, max_length=128)
+    prompt_tokens: TokenCount
+    completion_tokens: TokenCount
+    estimated: bool = False
+
+
+class UsageBatchRequest(BaseModel):
+    """A batch of usage events from the gateway."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    events: list[UsageEventRequest] = Field(..., max_length=1000)
+
+
+class UsageBatchResponse(BaseModel):
+    """How many events were stored, and how many were repeats."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    recorded: int
+    duplicates: int
+
+
+class UsageReportRow(BaseModel):
+    """Usage totals for one group. Fields not grouped by are null."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tenant_id: str | None = None
+    key_id: UUID | None = None
+    model: str | None = None
+    day: date | None = None
+    requests: int
+    prompt_tokens: int
+    completion_tokens: int
+    cost_usd: Decimal = Field(..., description="Cost of the priced requests.")
+    unpriced_requests: int = Field(
+        ..., description="Requests for models that had no price; not in cost_usd."
+    )
+    estimated_requests: int = Field(
+        ..., description="Requests whose tokens the gateway estimated from the text."
+    )

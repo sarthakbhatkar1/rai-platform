@@ -240,6 +240,7 @@ async fn chat(
         tenant_id: authenticated_tenant(&key, &body.tenant_id)?,
         conversation_id: Some(body.conversation_id),
         turn_id: body.turn_id,
+        key_id: key.0.scope.key_id,
         messages: body.messages,
         model: body.model.unwrap_or_default(),
         passthrough: None,
@@ -258,6 +259,7 @@ async fn complete(
         tenant_id: authenticated_tenant(&key, &body.tenant_id)?,
         conversation_id: Some(body.conversation_id),
         turn_id: body.turn_id,
+        key_id: key.0.scope.key_id,
         messages: vec![Message {
             role: "user".into(),
             content: body.prompt,
@@ -342,6 +344,7 @@ async fn openai_turn(
         tenant_id: key.tenant_id,
         conversation_id,
         turn_id: Uuid::new_v4(),
+        key_id: key.scope.key_id,
         messages: scanned,
         model,
         passthrough: Some(Passthrough { params, messages }),

@@ -31,6 +31,7 @@ use crate::clients::llm::{
 use crate::error::GatewayError;
 use crate::metrics::{GUARDRAIL_DEGRADED, VERDICTS};
 use crate::policy::{Direction, ExecutionMode, FailMode, TenantPolicy};
+use crate::usage::{Usage, UsageMeter, UsageRecorder};
 
 /// One normalized conversation turn.
 #[derive(Clone, Debug)]
@@ -39,6 +40,9 @@ pub struct TurnRequest {
     /// For correlating audit events; OpenAI requests may not have one.
     pub conversation_id: Option<Uuid>,
     pub turn_id: Uuid,
+    /// The API key the turn was made with, for usage; None when management
+    /// predates scoped keys.
+    pub key_id: Option<Uuid>,
     /// The text of each message, as scanned.
     pub messages: Vec<Message>,
     pub model: String,
@@ -121,6 +125,19 @@ impl TurnRequest {
             .as_ref()
             .is_some_and(|p| p.params.get("stream").and_then(Value::as_bool) == Some(true))
     }
+
+    /// Whether the caller asked for the usage event at the end of a stream.
+    /// The model is always asked for it, for usage tracking, but the caller
+    /// only gets it if they asked.
+    pub fn wants_stream_usage(&self) -> bool {
+        self.passthrough.as_ref().is_some_and(|p| {
+            p.params
+                .get("stream_options")
+                .and_then(|o| o.get("include_usage"))
+                .and_then(Value::as_bool)
+                == Some(true)
+        })
+    }
 }
 
 /// How streamed replies are scanned. See [`crate::streaming`].
@@ -137,6 +154,7 @@ pub struct Dependencies {
     pub llm: LlmClient,
     pub llm_breaker: CircuitBreaker,
     pub stream: StreamSettings,
+    pub usage: UsageRecorder,
 }
 
 /// Wraps the guardrail client with its circuit breaker and the tenant's fail
@@ -314,10 +332,25 @@ pub(crate) fn record_verdict(tenant_id: &str, direction: Direction, verdict: Ver
 }
 
 /// What the model call returned: the whole completion, or, when the caller
-/// asked to stream, the response whose body is the event stream.
+/// asked to stream, the start of the event stream.
 pub(crate) enum ModelReply {
+    /// Its usage is already recorded.
     Complete(Value),
-    Stream(reqwest::Response),
+    Stream(UpstreamStream),
+}
+
+/// The model's event stream, and the meter that records its usage when the
+/// stream ends (or, if it is dropped unread, an estimate).
+pub(crate) struct UpstreamStream {
+    pub response: reqwest::Response,
+    pub meter: UsageMeter,
+}
+
+/// The number of characters of every choice's text in a completion.
+fn completion_chars(completion: &Value) -> usize {
+    (0..choice_count(completion))
+        .map(|i| completion_text(completion, i).chars().count())
+        .sum()
 }
 
 /// A spawned model call that is aborted when dropped, so a blocked turn, or a
@@ -355,23 +388,28 @@ impl Drop for LlmCall {
 /// Call the model through its circuit breaker, with redacted messages
 /// replaced so the model only sees their redacted versions. A streamed call
 /// returns once the model starts answering.
+///
+/// The call's usage is metered from the start: a complete reply records it
+/// here, a stream when it ends, and a call cut short (this future dropped
+/// while waiting) records an estimate. A call that failed records nothing.
 async fn invoke(
     deps: &Dependencies,
-    request: &TurnRequest,
+    request: &Arc<TurnRequest>,
     redactions: &BTreeMap<usize, String>,
 ) -> Result<ModelReply, GatewayError> {
+    let meter = UsageMeter::start(&deps.usage, request);
     let body = upstream_body(request, redactions);
     let call = async {
         let reply = if request.streams() {
             deps.llm
                 .chat_completion_stream(&body, request.turn_id)
                 .await
-                .map(ModelReply::Stream)
+                .map(Raw::Stream)
         } else {
             deps.llm
                 .chat_completion(&body, request.turn_id)
                 .await
-                .map(ModelReply::Complete)
+                .map(Raw::Complete)
         };
         match reply {
             // A request the model rejects is the caller's mistake, not an
@@ -380,7 +418,7 @@ async fn invoke(
             other => other.map(Ok),
         }
     };
-    match deps.llm_breaker.call(call).await {
+    let result = match deps.llm_breaker.call(call).await {
         Ok(result) => result,
         Err(GatewayError::CircuitOpen { .. }) => Err(GatewayError::UpstreamUnavailable {
             target: "litellm",
@@ -388,7 +426,25 @@ async fn invoke(
             retry_after_seconds: 2,
         }),
         Err(error) => Err(error),
+    };
+    match result {
+        Ok(Raw::Complete(completion)) => {
+            let reported = completion.get("usage").and_then(Usage::reported);
+            meter.settle(reported, completion_chars(&completion));
+            Ok(ModelReply::Complete(completion))
+        }
+        Ok(Raw::Stream(response)) => Ok(ModelReply::Stream(UpstreamStream { response, meter })),
+        Err(error) => {
+            meter.cancel();
+            Err(error)
+        }
     }
+}
+
+/// The model's reply before its usage is accounted for.
+enum Raw {
+    Complete(Value),
+    Stream(reqwest::Response),
 }
 
 /// The chat completions body for the model, with every redacted message
@@ -415,6 +471,17 @@ fn upstream_body(request: &TurnRequest, redactions: &BTreeMap<usize, String>) ->
     let mut body = passthrough.params.clone();
     body.insert("model".into(), Value::String(request.model.clone()));
     body.insert("messages".into(), Value::Array(messages));
+    if request.streams() {
+        // Ask for the usage event at the end of the stream, for usage
+        // tracking, keeping any other stream options the caller set.
+        let options = body.entry("stream_options").or_insert_with(|| json!({}));
+        match options {
+            Value::Object(options) => {
+                options.insert("include_usage".into(), Value::Bool(true));
+            }
+            other => *other = json!({ "include_usage": true }),
+        }
+    }
     Value::Object(body)
 }
 
@@ -681,6 +748,7 @@ mod tests {
             tenant_id: "t1".into(),
             conversation_id: Some(Uuid::new_v4()),
             turn_id: Uuid::new_v4(),
+            key_id: None,
             messages,
             model: "m".into(),
             passthrough: None,

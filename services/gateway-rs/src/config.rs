@@ -43,6 +43,11 @@ pub struct Settings {
     /// something spanning a window boundary is still seen whole.
     pub stream_context_chars: usize,
 
+    /// How often queued usage events are sent to management.
+    pub usage_flush_interval: Duration,
+    /// How many usage events may wait to be sent; more are dropped.
+    pub usage_queue_size: usize,
+
     /// Header carrying the caller's API key.
     pub api_key_header: String,
     /// Server side secret mixed into API key hashes.
@@ -101,17 +106,32 @@ impl Settings {
             stream_window_chars: env.parse("STREAM_WINDOW_CHARS", 256, "positive integer")?,
             stream_context_chars: env.parse("STREAM_CONTEXT_CHARS", 128, "integer")?,
 
+            usage_flush_interval: env.seconds("USAGE_FLUSH_INTERVAL_SECONDS", 1.0)?,
+            usage_queue_size: env.parse("USAGE_QUEUE_SIZE", 10_000, "positive integer")?,
+
             api_key_header: env
                 .string("API_KEY_HEADER", "x-vanllm-key")
                 .to_ascii_lowercase(),
             api_key_pepper: env.string("API_KEY_PEPPER", ""),
         };
         settings.require_tokens()?;
-        if settings.stream_window_chars == 0 {
+        for (name, value) in [
+            ("GATEWAY_STREAM_WINDOW_CHARS", settings.stream_window_chars),
+            ("GATEWAY_USAGE_QUEUE_SIZE", settings.usage_queue_size),
+        ] {
+            if value == 0 {
+                return Err(ConfigError::Invalid {
+                    name: name.into(),
+                    value: "0".into(),
+                    kind: "positive integer",
+                });
+            }
+        }
+        if settings.usage_flush_interval.is_zero() {
             return Err(ConfigError::Invalid {
-                name: "GATEWAY_STREAM_WINDOW_CHARS".into(),
+                name: "GATEWAY_USAGE_FLUSH_INTERVAL_SECONDS".into(),
                 value: "0".into(),
-                kind: "positive integer",
+                kind: "positive number of seconds",
             });
         }
         Ok(settings)

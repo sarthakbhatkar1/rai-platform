@@ -9,16 +9,20 @@ from __future__ import annotations
 
 import enum
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from decimal import Decimal
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
+    Date,
     DateTime,
     Enum,
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     UniqueConstraint,
     Uuid,
@@ -206,4 +210,64 @@ class AuditEventRow(Base):
     trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, index=True
+    )
+
+
+# USD amounts: up to 99,999,999,999 dollars, to a billionth of a dollar, so
+# the cost of a single token at any real price is never rounded to zero.
+_USD = Numeric(20, 9)
+
+
+class ModelPrice(Base):
+    """What a model costs, set by an admin, in USD per million tokens.
+
+    One price per model name, as callers name it. Usage events store the cost
+    computed when they are recorded, so changing a price never rewrites
+    history.
+    """
+
+    __tablename__ = "model_prices"
+
+    model: Mapped[str] = mapped_column(String(128), primary_key=True)
+    input_usd_per_mtok: Mapped[Decimal] = mapped_column(_USD, nullable=False)
+    output_usd_per_mtok: Mapped[Decimal] = mapped_column(_USD, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class UsageEventRow(Base):
+    """The tokens one model call used, and what they cost.
+
+    event_id is chosen by the gateway, so a batch it retries is not counted
+    twice. turn_id is only for correlation: callers choose it, so it must not
+    be what makes an event unique, or reusing one would hide usage.
+    """
+
+    __tablename__ = "usage_events"
+    __table_args__ = (
+        UniqueConstraint("event_id", name="uq_usage_events_event_id"),
+        Index("ix_usage_events_tenant_date", "tenant_id", "usage_date"),
+        Index("ix_usage_events_key_date", "key_id", "usage_date"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    event_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    key_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    turn_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    model: Mapped[str] = mapped_column(String(128), nullable=False)
+    prompt_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    completion_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # The model did not report usage (or the call was cut short), so the
+    # gateway estimated it from the text.
+    estimated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Null when the model had no price when the event was recorded.
+    cost_usd: Mapped[Decimal | None] = mapped_column(_USD, nullable=True)
+    # The UTC day, for reports and budget periods.
+    usage_date: Mapped[date] = mapped_column(Date, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
     )

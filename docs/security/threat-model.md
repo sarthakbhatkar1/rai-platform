@@ -120,6 +120,9 @@ Each control lists the test that fails if it regresses.
 | Every scan on both transports produces one audit event, covering all messages | `test_grpc_scan_emits_audit_event`, `test_grpc_scans_extra_contents_and_audits_them_once` |
 | Content is never stored, only a keyed hash (HMAC) that cannot be reversed by guessing | `test_content_hash_is_keyed` |
 | Dropped audit events (queue overflow, failed writes) are counted | `test_dropped_audit_events_are_counted` |
+| Every model call's usage is recorded, including replies blocked on output and calls cut short | `a_reply_blocked_on_output_still_records_usage`, `a_parallel_call_cut_short_records_an_estimated_prompt` |
+| Usage is deduplicated by an id the gateway chooses, not the caller's turn id, so a caller cannot make usage disappear | `test_a_reused_turn_id_does_not_hide_usage`, `test_a_batch_sent_again_is_not_counted_twice` |
+| Usage the gateway could not deliver is counted in `vanllm_usage_dropped_total` | `src/usage.rs` |
 
 ### Verification
 

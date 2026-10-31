@@ -12,8 +12,13 @@
 //!
 //! Text already released cannot be recalled: a block found late in a reply
 //! stops the stream part way. Everything else in the events (roles, tool
-//! calls, finish reasons, usage) is passed on in order. Tool call arguments
-//! are not scanned yet (ADR 005).
+//! calls, finish reasons) is passed on in order. Tool call arguments are not
+//! scanned yet (ADR 005).
+//!
+//! The model is always asked for its usage at the end of the stream, and the
+//! stream's usage is recorded when it ends (estimated from the text if the
+//! model sent none, or the stream was cut short). The caller only gets the
+//! usage event if they asked for it with `stream_options.include_usage`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -26,35 +31,66 @@ use tokio::sync::mpsc;
 
 use crate::clients::guardrail::Verdict;
 use crate::orchestrator::{
-    Dependencies, GuardrailGate, Outcome, StreamSettings, TurnRequest, record_verdict,
+    Dependencies, GuardrailGate, Outcome, StreamSettings, TurnRequest, UpstreamStream,
+    record_verdict,
 };
 use crate::policy::{Direction, TenantPolicy};
+use crate::usage::{Usage, UsageMeter};
 
-/// Splits a server sent events byte stream into the data of each event.
+/// Splits a server sent events byte stream into events.
 #[derive(Default)]
 pub(crate) struct SseParser {
     buffer: Vec<u8>,
+}
+
+/// One event: its bytes as received, blank line included, and its data.
+pub(crate) struct RawEvent {
+    pub raw: Bytes,
+    pub data: Option<String>,
 }
 
 impl SseParser {
     /// Add bytes and return the data of every event they completed. Events
     /// may arrive split anywhere, even inside a UTF-8 character.
     pub(crate) fn push(&mut self, bytes: &[u8]) -> Vec<String> {
+        self.push_raw(bytes)
+            .into_iter()
+            .filter_map(|e| e.data)
+            .collect()
+    }
+
+    /// Add bytes and return every event they completed, as received.
+    pub(crate) fn push_raw(&mut self, bytes: &[u8]) -> Vec<RawEvent> {
         self.buffer.extend_from_slice(bytes);
         let mut events = Vec::new();
         while let Some((end, separator)) = event_end(&self.buffer) {
-            let event: Vec<u8> = self.buffer.drain(..end + separator).take(end).collect();
-            if let Some(data) = event_data(&event) {
-                events.push(data);
-            }
+            let raw: Vec<u8> = self.buffer.drain(..end + separator).collect();
+            let data = event_data(&raw[..end]);
+            events.push(RawEvent {
+                raw: Bytes::from(raw),
+                data,
+            });
         }
         events
     }
 
     /// The last event, when the stream ended without a blank line after it.
     pub(crate) fn finish(&mut self) -> Option<String> {
+        self.finish_raw().and_then(|e| e.data)
+    }
+
+    /// The last event as received, when the stream ended without a blank
+    /// line after it.
+    pub(crate) fn finish_raw(&mut self) -> Option<RawEvent> {
         let rest = std::mem::take(&mut self.buffer);
-        event_data(&rest)
+        if rest.iter().all(u8::is_ascii_whitespace) {
+            return None;
+        }
+        let data = event_data(&rest);
+        Some(RawEvent {
+            raw: Bytes::from(rest),
+            data,
+        })
     }
 }
 
@@ -132,49 +168,140 @@ fn error_event(code: &str, message: &str, kind: &str) -> Bytes {
     event(&json!({ "error": { "message": message, "type": kind, "param": null, "code": code } }))
 }
 
+fn upstream_failed(message: &str) -> Bytes {
+    error_event(
+        "upstream_unavailable",
+        &format!("the model's stream failed: {message}"),
+        "api_error",
+    )
+}
+
+/// The number of characters of text in a chunk's choices.
+fn text_chars(chunk: &Map<String, Value>) -> usize {
+    chunk
+        .get("choices")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c.get("delta")?.get("content")?.as_str())
+        .map(|text| text.chars().count())
+        .sum()
+}
+
 /// Relay the model's event stream to the caller, scanning its text in
 /// windows. Nothing is held back when the policy has no output guardrails.
 pub(crate) fn relay(
     deps: Arc<Dependencies>,
     request: Arc<TurnRequest>,
     policy: Arc<TenantPolicy>,
-    upstream: reqwest::Response,
+    upstream: UpstreamStream,
 ) -> BoxStream<'static, Bytes> {
-    if policy.enabled_output_ids().is_empty() {
-        return upstream
-            .bytes_stream()
-            .map(|chunk| {
-                chunk.unwrap_or_else(|e| {
-                    error_event(
-                        "upstream_unavailable",
-                        &format!("the model's stream failed: {e}"),
-                        "api_error",
-                    )
-                })
-            })
-            .boxed();
-    }
     // A task does the work and hands events over a small channel. When the
     // caller disconnects the channel closes, the task stops at its next
     // send, and dropping the upstream response closes the model's stream.
     let (sender, receiver) = mpsc::channel(16);
-    let settings = deps.stream;
-    let relay = Relay {
-        deps,
-        request,
-        policy,
-        settings,
-        sender,
-        choices: BTreeMap::new(),
-        template: None,
-        output: Outcome::default(),
-        scanned: false,
-    };
-    tokio::spawn(relay.run(upstream));
+    let UpstreamStream { response, meter } = upstream;
+    if policy.enabled_output_ids().is_empty() {
+        let passthrough = Passthrough {
+            sender,
+            wants_usage: request.wants_stream_usage(),
+            usage: None,
+            completion_chars: 0,
+        };
+        tokio::spawn(passthrough.run(response, meter));
+    } else {
+        let settings = deps.stream;
+        let relay = Relay {
+            wants_usage: request.wants_stream_usage(),
+            deps,
+            request,
+            policy,
+            settings,
+            sender,
+            choices: BTreeMap::new(),
+            template: None,
+            output: Outcome::default(),
+            scanned: false,
+            usage: None,
+            completion_chars: 0,
+        };
+        tokio::spawn(relay.run(response, meter));
+    }
     futures::stream::unfold(receiver, |mut receiver| async move {
         receiver.recv().await.map(|bytes| (bytes, receiver))
     })
     .boxed()
+}
+
+/// Passes the model's events on as they come, except the usage event when
+/// the caller did not ask for it, noting the usage on the way.
+struct Passthrough {
+    sender: mpsc::Sender<Bytes>,
+    wants_usage: bool,
+    usage: Option<Usage>,
+    completion_chars: usize,
+}
+
+impl Passthrough {
+    async fn run(mut self, response: reqwest::Response, meter: UsageMeter) {
+        let _ = self.pump(response).await;
+        meter.settle(self.usage, self.completion_chars);
+    }
+
+    async fn pump(&mut self, response: reqwest::Response) -> Result<(), Stop> {
+        let mut parser = SseParser::default();
+        let mut body = response.bytes_stream();
+        while let Some(bytes) = body.next().await {
+            let bytes = match bytes {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    let _ = self.sender.send(upstream_failed(&error.to_string())).await;
+                    return Err(Stop::Upstream(error.to_string()));
+                }
+            };
+            for event in parser.push_raw(&bytes) {
+                self.forward(event).await?;
+            }
+        }
+        if let Some(event) = parser.finish_raw() {
+            self.forward(event).await?;
+        }
+        Ok(())
+    }
+
+    async fn forward(&mut self, event: RawEvent) -> Result<(), Stop> {
+        let chunk = event
+            .data
+            .as_deref()
+            .and_then(|data| serde_json::from_str::<Value>(data).ok());
+        if let Some(Value::Object(mut chunk)) = chunk {
+            self.completion_chars += text_chars(&chunk);
+            let usage = chunk.get("usage").filter(|u| !u.is_null()).cloned();
+            if let Some(usage) = usage {
+                self.usage = Usage::reported(&usage);
+                if !self.wants_usage {
+                    chunk.remove("usage");
+                    let has_choices = chunk
+                        .get("choices")
+                        .and_then(Value::as_array)
+                        .is_some_and(|c| !c.is_empty());
+                    if has_choices {
+                        return self.send(event_bytes(chunk)).await;
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        self.send(event.raw).await
+    }
+
+    async fn send(&self, bytes: Bytes) -> Result<(), Stop> {
+        self.sender.send(bytes).await.map_err(|_| Stop::Gone)
+    }
+}
+
+fn event_bytes(chunk: Map<String, Value>) -> Bytes {
+    event(&Value::Object(chunk))
 }
 
 /// Why relaying stopped early.
@@ -197,6 +324,11 @@ struct ChoiceText {
 }
 
 struct Relay {
+    wants_usage: bool,
+    /// The usage the model reported, if it did.
+    usage: Option<Usage>,
+    /// Characters of text the model sent, for an estimate without usage.
+    completion_chars: usize,
     deps: Arc<Dependencies>,
     request: Arc<TurnRequest>,
     policy: Arc<TenantPolicy>,
@@ -212,8 +344,9 @@ struct Relay {
 }
 
 impl Relay {
-    async fn run(mut self, upstream: reqwest::Response) {
+    async fn run(mut self, upstream: reqwest::Response, meter: UsageMeter) {
         let stopped = self.pump(upstream).await;
+        meter.settle(self.usage, self.completion_chars);
         let tenant_id = self.request.tenant_id.clone();
         match stopped {
             Ok(()) => {
@@ -235,14 +368,7 @@ impl Relay {
             }
             Err(Stop::Upstream(message)) => {
                 tracing::warn!(turn_id = %self.request.turn_id, error = message, "stream_upstream_failed");
-                let _ = self
-                    .sender
-                    .send(error_event(
-                        "upstream_unavailable",
-                        &format!("the model's stream failed: {message}"),
-                        "api_error",
-                    ))
-                    .await;
+                let _ = self.sender.send(upstream_failed(&message)).await;
             }
             Err(Stop::UpstreamError | Stop::Gone) => {}
         }
@@ -302,6 +428,7 @@ impl Relay {
             let delta = choice.get_mut("delta").and_then(Value::as_object_mut);
             let text = delta.and_then(|d| d.remove("content"));
             if let Some(Value::String(text)) = text {
+                self.completion_chars += text.chars().count();
                 self.choices
                     .entry(index)
                     .or_default()
@@ -326,6 +453,10 @@ impl Relay {
             }
         }
         if let Some(usage) = usage {
+            self.usage = Usage::reported(&usage);
+            if !self.wants_usage {
+                return Ok(());
+            }
             let mut chunk = meta;
             chunk.insert("choices".into(), json!([]));
             chunk.insert("usage".into(), usage);
@@ -458,6 +589,20 @@ mod tests {
                 "split at {split}"
             );
         }
+    }
+
+    #[test]
+    fn raw_events_keep_their_bytes_and_comments() {
+        let mut parser = SseParser::default();
+        let events = parser.push_raw(b"data: {\"a\":1}\n\n: note\r\n\r\ndata: [DO");
+        assert_eq!(events.len(), 2);
+        assert_eq!(&events[0].raw[..], b"data: {\"a\":1}\n\n");
+        assert_eq!(events[0].data.as_deref(), Some("{\"a\":1}"));
+        assert_eq!(&events[1].raw[..], b": note\r\n\r\n");
+        assert_eq!(events[1].data, None);
+        let last = parser.finish_raw().unwrap();
+        assert_eq!(&last.raw[..], b"data: [DO");
+        assert!(parser.finish_raw().is_none());
     }
 
     #[test]

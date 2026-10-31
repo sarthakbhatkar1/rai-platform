@@ -56,6 +56,26 @@ pub static RATE_LIMITED: LazyLock<IntCounterVec> = LazyLock::new(|| {
     .expect("metric registers once")
 });
 
+pub static USAGE_TOKENS: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    register_int_counter_vec!(
+        "vanllm_usage_tokens_total",
+        "Tokens used by model calls, by tenant and kind (prompt or completion), \
+         including estimates where the model reported none.",
+        &["tenant_id", "kind"]
+    )
+    .expect("metric registers once")
+});
+
+pub static USAGE_DROPPED: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    register_int_counter_vec!(
+        "vanllm_usage_dropped_total",
+        "Usage events never delivered to management, by reason (queue_full, \
+         undelivered, closed). Usage reports undercount by this much.",
+        &["reason"]
+    )
+    .expect("metric registers once")
+});
+
 static HTTP_REQUESTS: LazyLock<IntCounterVec> = LazyLock::new(|| {
     register_int_counter_vec!(
         "http_requests_total",

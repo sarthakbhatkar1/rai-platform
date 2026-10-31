@@ -69,6 +69,7 @@ async fn run(settings: Settings) -> Result<(), String> {
     tracing::info!(service = "vanllm-gateway", "gateway_starting");
     let (state, redis_client) = build_state(&settings)?;
     let subscriber = tokio::spawn(state.policy_cache.clone().run_subscriber(redis_client));
+    let usage = state.deps.usage.clone();
 
     let address = format!("{}:{}", settings.host, settings.http_port);
     let listener = tokio::net::TcpListener::bind(&address)
@@ -82,6 +83,7 @@ async fn run(settings: Settings) -> Result<(), String> {
 
     tracing::info!("gateway_stopping");
     subscriber.abort();
+    usage.close(Duration::from_secs(5)).await;
     Ok(())
 }
 
