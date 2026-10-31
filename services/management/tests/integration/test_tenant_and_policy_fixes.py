@@ -26,6 +26,29 @@ async def test_suspended_tenant_keys_stop_verifying(session) -> None:
     assert await service.verify_key_hash(tenant_id="t1", key_hash=key_hash) is True
 
 
+async def test_a_key_resolves_to_its_tenant_until_revoked_or_suspended(session) -> None:
+    """The OpenAI compatible endpoint authenticates with the key alone."""
+
+    service = TenantService(session, pepper="pepper")
+    await service.create_tenant(tenant_id="t1", name="T1")
+    await service.create_tenant(tenant_id="t2", name="T2")
+    key, raw = await service.create_api_key("t1")
+    _other, other_raw = await service.create_api_key("t2")
+    key_hash = service._hash_key(raw)
+
+    assert await service.resolve_key_hash(key_hash) == "t1"
+    assert await service.resolve_key_hash(service._hash_key(other_raw)) == "t2"
+    assert await service.resolve_key_hash(service._hash_key("van_unknown")) is None
+
+    await service.update_status("t1", status=TenantStatus.SUSPENDED)
+    assert await service.resolve_key_hash(key_hash) is None
+    await service.update_status("t1", status=TenantStatus.ACTIVE)
+    assert await service.resolve_key_hash(key_hash) == "t1"
+
+    await service.revoke_api_key("t1", key.id)
+    assert await service.resolve_key_hash(key_hash) is None
+
+
 class _RefetchingPublisher:
     """Behaves like a gateway: on invalidation, immediately refetch the policy.
 

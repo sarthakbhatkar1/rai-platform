@@ -7,7 +7,8 @@ info:
     configuration, the model registry, and the audit log. Every route except
     health requires a bearer token. The admin token (MANAGEMENT_ADMIN_TOKEN)
     grants all routes. The service token (MANAGEMENT_SERVICE_TOKEN) grants only
-    POST /v1/auth/verify, GET /v1/tenants/{tenant_id}/policy, and
+    POST /v1/auth/verify, POST /v1/auth/resolve,
+    GET /v1/tenants/{tenant_id}/policy, and
     POST /v1/audit/events. A missing token returns 401; a token not allowed for
     the route returns 403.
 security:
@@ -315,6 +316,38 @@ paths:
                 properties:
                   valid:
                     type: boolean
+  /v1/auth/resolve:
+    post:
+      summary: Find the tenant of a hashed API key
+      description: >
+        For callers that authenticate with only a key, such as the gateway's
+        OpenAI compatible endpoint. Valid when exactly one unrevoked key of an
+        active tenant has this hash.
+      operationId: resolveKey
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key_hash]
+              properties:
+                key_hash:
+                  type: string
+      responses:
+        "200":
+          description: The key's tenant, or valid false
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [valid]
+                properties:
+                  valid:
+                    type: boolean
+                  tenant_id:
+                    type: string
+                    nullable: true
 components:
   securitySchemes:
     bearerAuth:

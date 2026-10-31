@@ -57,6 +57,23 @@ class VerifyKeyRequest(BaseModel):
     key_hash: str
 
 
+class ResolveKeyRequest(BaseModel):
+    """Request body to find the tenant of an API key from the key alone."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key_hash: str
+
+
+class ResolveKeyResponse(BaseModel):
+    """The tenant of a valid key; tenant_id is null when the key is not valid."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    valid: bool
+    tenant_id: str | None = None
+
+
 class VerifyKeyResponse(BaseModel):
     """Response indicating whether a key hash is valid."""
 

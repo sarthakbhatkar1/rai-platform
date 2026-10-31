@@ -2,6 +2,12 @@
 //!
 //! Handlers hold no business logic. They validate and normalize the request,
 //! enforce the tenant's limits, and hand the turn to the orchestrator.
+//!
+//! Two APIs share the same pipeline. `/v1/chat` and `/v1/complete` are the
+//! VanLLM API, identical to the Python gateway's. `/v1/chat/completions` is
+//! OpenAI compatible: standard bodies and errors, with the guardrail results
+//! in `x-vanllm-*` response headers, so OpenAI SDKs work by changing only
+//! their base URL.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,9 +26,10 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::clients::llm::Message;
+use crate::clients::guardrail::Verdict;
+use crate::clients::llm::{Message, Passthrough, message_text};
 use crate::clients::management::ManagementClient;
-use crate::error::{GatewayError, error_response};
+use crate::error::{GatewayError, error_response, openai_error_response};
 use crate::metrics::{self, AUTH_FAILURES};
 use crate::orchestrator::{self, ChatResponse, Dependencies, TurnRequest};
 use crate::policy_cache::PolicyCache;
@@ -42,8 +49,16 @@ pub struct AppState {
 /// Paths served without an API key.
 const PUBLIC_PATHS: &[&str] = &["/health/live", "/health/ready", "/metrics"];
 
-/// Header naming the tenant the API key belongs to.
+/// Header naming the tenant the API key belongs to. Optional: without it,
+/// the tenant is found from the key alone.
 const TENANT_HEADER: &str = "x-vanllm-tenant";
+
+/// The OpenAI compatible route. Its errors, including authentication
+/// errors, are OpenAI shaped.
+const OPENAI_CHAT_PATH: &str = "/v1/chat/completions";
+
+/// Optional header tying an OpenAI request to a conversation in the audit log.
+const CONVERSATION_HEADER: &str = "x-vanllm-conversation-id";
 
 /// The tenant whose API key the auth middleware verified.
 #[derive(Clone, Debug)]
@@ -53,6 +68,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/v1/chat", post(chat))
         .route("/v1/complete", post(complete))
+        .route(OPENAI_CHAT_PATH, post(chat_completions))
         .route("/health/live", get(health_live))
         .route("/health/ready", get(health_ready))
         .route("/metrics", get(metrics_text))
@@ -75,47 +91,72 @@ fn header_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
         .filter(|v| !v.is_empty())
 }
 
-/// Verify the API key against the tenant it claims, for every route except
-/// the public ones. Unknown paths need a key too, so they reveal nothing.
+/// The key from `Authorization: Bearer <key>`, as OpenAI SDKs send it.
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let value = header_value(headers, header::AUTHORIZATION.as_str())?;
+    let (scheme, token) = value.split_once(' ')?;
+    let token = token.trim();
+    (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
+}
+
+/// Authenticate every route except the public ones. Unknown paths need a key
+/// too, so they reveal nothing.
+///
+/// The key comes from the API key header or a bearer token. With the tenant
+/// header, the key is verified against that tenant; without it, the tenant is
+/// the one the key belongs to.
 async fn authenticate(
     State(state): State<Arc<AppState>>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    if PUBLIC_PATHS.contains(&request.uri().path()) {
+    let path = request.uri().path();
+    if PUBLIC_PATHS.contains(&path) {
         return next.run(request).await;
     }
+    let render = if path == OPENAI_CHAT_PATH {
+        openai_error_response
+    } else {
+        error_response
+    };
     let headers = request.headers();
-    let (Some(raw_key), Some(tenant_id)) = (
-        header_value(headers, &state.api_key_header),
-        header_value(headers, TENANT_HEADER),
-    ) else {
+    let Some(raw_key) =
+        header_value(headers, &state.api_key_header).or_else(|| bearer_token(headers))
+    else {
         AUTH_FAILURES
             .with_label_values(&["missing_credentials"])
             .inc();
-        return error_response(
+        return render(
             StatusCode::UNAUTHORIZED,
             "missing_credentials",
             "API key required.",
         );
     };
-    let tenant_id = tenant_id.to_owned();
     let key_hash = hash_api_key(raw_key, &state.api_key_pepper);
-    match state.management.verify_api_key(&tenant_id, &key_hash).await {
-        Ok(true) => {
+    let claimed = header_value(headers, TENANT_HEADER).map(str::to_owned);
+    let verified = match claimed {
+        Some(tenant_id) => state
+            .management
+            .verify_api_key(&tenant_id, &key_hash)
+            .await
+            .map(|valid| valid.then_some(tenant_id)),
+        None => state.management.resolve_api_key(&key_hash).await,
+    };
+    match verified {
+        Ok(Some(tenant_id)) => {
             request
                 .extensions_mut()
                 .insert(AuthenticatedTenant(tenant_id));
             next.run(request).await
         }
-        Ok(false) => {
+        Ok(None) => {
             AUTH_FAILURES.with_label_values(&["invalid_key"]).inc();
-            error_response(StatusCode::UNAUTHORIZED, "invalid_key", "Invalid API key.")
+            render(StatusCode::UNAUTHORIZED, "invalid_key", "Invalid API key.")
         }
         Err(error) => {
             tracing::warn!(error = %error, "auth_unavailable");
             AUTH_FAILURES.with_label_values(&["auth_unavailable"]).inc();
-            let mut response = error_response(
+            let mut response = render(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "auth_unavailable",
                 "Auth service down.",
@@ -198,10 +239,11 @@ async fn chat(
     }
     let turn = TurnRequest {
         tenant_id: authenticated_tenant(&tenant, &body.tenant_id)?,
-        conversation_id: body.conversation_id,
+        conversation_id: Some(body.conversation_id),
         turn_id: body.turn_id,
         messages: body.messages,
         model: body.model.unwrap_or_default(),
+        passthrough: None,
     };
     handle_turn(&state, turn).await.map(Json)
 }
@@ -215,15 +257,130 @@ async fn complete(
     let body: CompleteRequest = parse(&body)?;
     let turn = TurnRequest {
         tenant_id: authenticated_tenant(&tenant, &body.tenant_id)?,
-        conversation_id: body.conversation_id,
+        conversation_id: Some(body.conversation_id),
         turn_id: body.turn_id,
         messages: vec![Message {
             role: "user".into(),
             content: body.prompt,
         }],
         model: body.model.unwrap_or_default(),
+        passthrough: None,
     };
     handle_turn(&state, turn).await.map(Json)
+}
+
+/// OpenAI compatible chat completions. Every request field is forwarded to
+/// the model; only messages a guardrail redacted are rewritten.
+async fn chat_completions(
+    State(state): State<Arc<AppState>>,
+    Extension(tenant): Extension<AuthenticatedTenant>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    match openai_turn(&state, tenant, &headers, &body).await {
+        Ok(response) => openai_response(response),
+        Err(error) => error.into_openai_response(),
+    }
+}
+
+fn invalid(message: &str) -> GatewayError {
+    GatewayError::InvalidRequest {
+        message: message.into(),
+    }
+}
+
+async fn openai_turn(
+    state: &AppState,
+    tenant: AuthenticatedTenant,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Result<ChatResponse, GatewayError> {
+    let Value::Object(mut params) = parse::<Value>(body)? else {
+        return Err(invalid("the request body must be a JSON object"));
+    };
+    if params.get("stream").and_then(Value::as_bool) == Some(true) {
+        // Output scanning needs the whole reply; streaming with windowed
+        // scanning is a later milestone.
+        return Err(invalid(
+            "streaming is not supported yet; send stream: false",
+        ));
+    }
+    let model = match params.remove("model") {
+        Some(Value::String(model)) if !model.is_empty() => model,
+        _ => return Err(invalid("model is required")),
+    };
+    let messages = match params.remove("messages") {
+        Some(Value::Array(messages)) if !messages.is_empty() => messages,
+        _ => return Err(invalid("messages must be a non-empty array")),
+    };
+    let scanned = messages
+        .iter()
+        .map(|message| {
+            let role = message.get("role").and_then(Value::as_str);
+            let content_ok = matches!(
+                message.get("content"),
+                None | Some(Value::Null | Value::String(_) | Value::Array(_))
+            );
+            match role {
+                Some(role) if content_ok => Ok(Message {
+                    role: role.to_owned(),
+                    content: message_text(message),
+                }),
+                _ => Err(invalid(
+                    "every message needs a role, and content that is a string or a list of parts",
+                )),
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let conversation_id = header_value(headers, CONVERSATION_HEADER)
+        .map(|value| {
+            Uuid::parse_str(value).map_err(|_| invalid("x-vanllm-conversation-id must be a UUID"))
+        })
+        .transpose()?;
+    let turn = TurnRequest {
+        tenant_id: tenant.0,
+        conversation_id,
+        turn_id: Uuid::new_v4(),
+        messages: scanned,
+        model,
+        passthrough: Some(Passthrough { params, messages }),
+    };
+    handle_turn(state, turn).await
+}
+
+/// The OpenAI shaped response: the completion as the model returned it (with
+/// redactions applied), or a 400 content_policy_violation error when blocked.
+/// Either way the guardrail results are in `x-vanllm-*` headers.
+fn openai_response(response: ChatResponse) -> Response {
+    let meta = &response.vanllm;
+    let mut http = match (&response.completion, meta.blocked) {
+        (Some(completion), false) => (StatusCode::OK, Json(completion)).into_response(),
+        _ => {
+            let message = if meta.output_verdict == Some(Verdict::Block) {
+                "The response was blocked by guardrail policy."
+            } else {
+                "The request was blocked by guardrail policy."
+            };
+            openai_error_response(StatusCode::BAD_REQUEST, "content_policy_violation", message)
+        }
+    };
+    let mut set = |name: &'static str, value: String| {
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            http.headers_mut().insert(name, value);
+        }
+    };
+    set("x-vanllm-turn-id", meta.turn_id.to_string());
+    set("x-vanllm-blocked", meta.blocked.to_string());
+    set("x-vanllm-input-verdict", meta.input_verdict.as_str().into());
+    if let Some(verdict) = meta.output_verdict {
+        set("x-vanllm-output-verdict", verdict.as_str().into());
+    }
+    if !meta.triggered_rules.is_empty() {
+        set("x-vanllm-triggered-rules", meta.triggered_rules.join(","));
+    }
+    set("x-vanllm-execution-mode", meta.execution_mode.into());
+    set("x-vanllm-scan-latency-ms", meta.scan_latency_ms.to_string());
+    http
 }
 
 /// Resolve the policy, charge the rate limits, and run the turn.

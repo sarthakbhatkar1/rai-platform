@@ -2,12 +2,15 @@
 //!
 //! Every error carries the same stable code as its Python counterpart, and
 //! [`IntoResponse`] maps each to the status code and headers the Python
-//! gateway's error middleware uses. The body is always
-//! `{"error": code, "message": text}`.
+//! gateway's error middleware uses, with the body
+//! `{"error": code, "message": text}`. The OpenAI compatible route uses
+//! [`GatewayError::into_openai_response`] instead, so OpenAI SDKs raise their
+//! usual exceptions.
 
+use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GatewayError {
@@ -24,6 +27,12 @@ pub enum GatewayError {
         message: String,
         retry_after_seconds: u64,
     },
+    /// The model rejected the request itself (a bad parameter, an unknown
+    /// model). The OpenAI route returns the model's status and body as they
+    /// came; the legacy routes report it as unavailable, as the Python
+    /// gateway does.
+    #[error("litellm returned {status}")]
+    UpstreamRejected { status: u16, body: Value },
     /// A circuit breaker is short circuiting calls to a dependency.
     #[error("circuit open for {target}")]
     CircuitOpen { target: &'static str },
@@ -50,7 +59,9 @@ impl GatewayError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::RateLimited { .. } => "rate_limited",
-            Self::UpstreamUnavailable { .. } => "upstream_unavailable",
+            Self::UpstreamUnavailable { .. } | Self::UpstreamRejected { .. } => {
+                "upstream_unavailable"
+            }
             Self::CircuitOpen { .. } => "circuit_open",
             Self::Forbidden { code, .. }
             | Self::Guardrail { code, .. }
@@ -78,6 +89,7 @@ impl GatewayError {
                 retry_after_seconds,
                 ..
             } => (StatusCode::SERVICE_UNAVAILABLE, Some(*retry_after_seconds)),
+            Self::UpstreamRejected { .. } => (StatusCode::SERVICE_UNAVAILABLE, Some(2)),
             Self::CircuitOpen { .. } => (StatusCode::SERVICE_UNAVAILABLE, Some(5)),
             Self::Forbidden { .. } => (StatusCode::FORBIDDEN, None),
             Self::PolicyNotFound { .. } => (StatusCode::NOT_FOUND, None),
@@ -99,19 +111,55 @@ pub fn error_response(status: StatusCode, code: &str, message: &str) -> Response
         .into_response()
 }
 
-impl IntoResponse for GatewayError {
-    fn into_response(self) -> Response {
-        let (status, retry_after) = self.status_and_retry_after();
+/// An OpenAI shaped error body:
+/// `{"error": {"message", "type", "param", "code"}}`.
+pub fn openai_error_response(status: StatusCode, code: &str, message: &str) -> Response {
+    let kind = match status {
+        StatusCode::UNAUTHORIZED => "authentication_error",
+        StatusCode::FORBIDDEN => "permission_error",
+        StatusCode::NOT_FOUND => "not_found_error",
+        StatusCode::TOO_MANY_REQUESTS => "rate_limit_error",
+        s if s.is_client_error() => "invalid_request_error",
+        _ => "api_error",
+    };
+    let body =
+        json!({ "error": { "message": message, "type": kind, "param": null, "code": code } });
+    (status, Json(body)).into_response()
+}
+
+impl GatewayError {
+    fn respond(self, render: fn(StatusCode, &str, &str) -> Response, openai: bool) -> Response {
+        let (mut status, retry_after) = self.status_and_retry_after();
+        if openai && status == StatusCode::UNPROCESSABLE_ENTITY {
+            // OpenAI reports invalid requests as 400.
+            status = StatusCode::BAD_REQUEST;
+        }
         if status == StatusCode::INTERNAL_SERVER_ERROR {
             tracing::error!(code = self.code(), message = %self, "unhandled_gateway_error");
         }
-        let mut response = error_response(status, self.code(), &self.to_string());
+        let mut response = render(status, self.code(), &self.to_string());
         if let Some(seconds) = retry_after {
             response
                 .headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
         }
         response
+    }
+
+    /// The response for the OpenAI compatible route. A request the model
+    /// rejected is passed back with the model's own status and body.
+    pub fn into_openai_response(self) -> Response {
+        if let Self::UpstreamRejected { status, body } = self {
+            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+            return (status, Json(body)).into_response();
+        }
+        self.respond(openai_error_response, true)
+    }
+}
+
+impl IntoResponse for GatewayError {
+    fn into_response(self) -> Response {
+        self.respond(error_response, false)
     }
 }
 

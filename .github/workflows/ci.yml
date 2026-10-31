@@ -169,11 +169,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        gateway: [python, rust]
+        include:
+          - gateway: python
+          # Only the Rust gateway has the OpenAI compatible endpoint, which
+          # --openai drives with the official OpenAI SDK.
+          - gateway: rust
+            compose_extra: -f infra/docker/docker-compose.rust.yml
+            smoke_args: --openai
     env:
       COMPOSE: >-
         docker compose -f infra/docker/docker-compose.yml -f infra/docker/docker-compose.smoke.yml
-        ${{ matrix.gateway == 'rust' && '-f infra/docker/docker-compose.rust.yml' || '' }}
+        ${{ matrix.compose_extra }}
     steps:
       - uses: actions/checkout@v4
       - name: Install uv
@@ -181,7 +187,9 @@ jobs:
       - name: Start the stack
         run: $COMPOSE up --build --detach --wait --wait-timeout 900 gateway
       - name: Run the smoke test
-        run: uv run --no-project --with httpx python scripts/smoke_test.py --mock-llm
+        run: >-
+          uv run --no-project --with httpx --with openai
+          python scripts/smoke_test.py --mock-llm ${{ matrix.smoke_args }}
       - name: Service logs
         if: failure()
         run: $COMPOSE logs --no-color

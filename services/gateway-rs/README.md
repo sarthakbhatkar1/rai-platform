@@ -8,6 +8,22 @@ in [ADR 005](../../docs/adr/005-rust-gateway.md).
 The yardstick for parity is `scripts/smoke_test.py`, unchanged. CI runs it
 against both gateways.
 
+It also serves an OpenAI compatible `POST /v1/chat/completions`, so OpenAI
+SDKs work by changing only their base URL:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="van_...")
+reply = client.chat.completions.with_raw_response.create(
+    model="gpt-4o-mini", messages=[{"role": "user", "content": "Hello"}]
+)
+print(reply.headers["x-vanllm-input-verdict"], reply.parse().choices[0].message.content)
+```
+
+A blocked request raises `openai.BadRequestError` with code
+`content_policy_violation`. Streaming is not supported yet.
+
 ## Layout
 
 | Path | What it does |

@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use reqwest::{StatusCode, Url, header};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::error::GatewayError;
 use crate::policy::TenantPolicy;
@@ -80,30 +80,50 @@ impl ManagementClient {
         tenant_id: &str,
         key_hash: &str,
     ) -> Result<bool, GatewayError> {
+        let body = json!({ "tenant_id": tenant_id, "key_hash": key_hash });
+        let answer = self.auth_call("verify", &body).await?;
+        Ok(answer.is_some_and(|a| a.get("valid").and_then(Value::as_bool) == Some(true)))
+    }
+
+    /// The tenant of a hashed API key, from the key alone, or None when the
+    /// key is not valid.
+    pub async fn resolve_api_key(&self, key_hash: &str) -> Result<Option<String>, GatewayError> {
+        let answer = self
+            .auth_call("resolve", &json!({ "key_hash": key_hash }))
+            .await?;
+        Ok(answer
+            .filter(|a| a.get("valid").and_then(Value::as_bool) == Some(true))
+            .and_then(|a| {
+                a.get("tenant_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            }))
+    }
+
+    /// POST to /v1/auth/{action}. None when management refuses the gateway's
+    /// token (treated as an invalid key, as in the Python gateway).
+    async fn auth_call(&self, action: &str, body: &Value) -> Result<Option<Value>, GatewayError> {
         let unavailable =
             |e: String| GatewayError::upstream(TARGET, format!("management auth error: {e}"));
         let response = self
             .http
-            .post(self.url(&["v1", "auth", "verify"]))
-            .json(&json!({ "tenant_id": tenant_id, "key_hash": key_hash }))
+            .post(self.url(&["v1", "auth", action]))
+            .json(body)
             .send()
             .await
             .map_err(|e| unavailable(e.to_string()))?;
         let status = response.status();
         if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-            return Ok(false);
+            return Ok(None);
         }
         if !status.is_success() {
             return Err(unavailable(format!("status {}", status.as_u16())));
         }
-        let body: serde_json::Value = response
+        let answer = response
             .json()
             .await
             .map_err(|e| unavailable(e.to_string()))?;
-        Ok(body
-            .get("valid")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false))
+        Ok(Some(answer))
     }
 }
 
