@@ -10,6 +10,10 @@ on:
 
 permissions:
   contents: read
+  # dorny/paths-filter lists a pull request's changed files through the API,
+  # which needs this. Without it every pull request run failed in seconds,
+  # while pushes to master (which it diffs with git) passed.
+  pull-requests: read
 
 jobs:
   # Detect which services changed so we only test and build the affected ones.
