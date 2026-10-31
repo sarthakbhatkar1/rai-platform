@@ -14,7 +14,7 @@ gateway:
   enabled: true
   replicaCount: 2
   image:
-    repository: vanllm-gateway
+    repository: vanllm-gateway-rs  # the Rust gateway (ADR 005)
   service:
     type: LoadBalancer
     port: 8000
@@ -46,7 +46,14 @@ guardrail:
     type: ClusterIP
     httpPort: 8001
     grpcPort: 50051
-  stubModels: true
+  # Real models; true runs stubs that detect nothing (development only).
+  stubModels: false
+  # Where model weights download on first start. An emptyDir by default, so
+  # each new pod downloads them; set existingClaim to a PersistentVolumeClaim
+  # to download once and share them.
+  modelCache:
+    existingClaim: ""
+    sizeLimit: 10Gi
   gpu:
     enabled: false
     tolerationKey: nvidia.com/gpu

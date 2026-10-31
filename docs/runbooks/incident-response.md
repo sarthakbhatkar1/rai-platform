@@ -24,9 +24,13 @@ for guardrail is open.
 2. Check guardrail startup: `kubectl -n vanllm get pods -l app.kubernetes.io/name=guardrail`.
    A pod stuck not ready usually means models are still loading; the startup
    probe holds traffic until load completes.
-3. If model loading fails, check logs for model_load_failed. As an emergency
-   mitigation set GUARDRAIL_STUB_MODELS=true and redeploy to restore a degraded
-   but functioning service, then investigate the model source.
+3. If model loading fails, check logs for model_load_failed. Usual causes: no
+   route to huggingface.co (allow it, or pre-fill the model cache volume,
+   `guardrail.modelCache`), a full or unwritable model cache, or too little
+   memory. Do not switch to stub models to restore service: stubs detect
+   almost nothing, so fail open tenants would pass unscanned while looking
+   protected. Fail closed tenants staying blocked is the policy working; a
+   tenant that must keep serving should be moved to fail open knowingly.
 4. The gateway circuit breaker will probe and recover automatically once the
    service is healthy.
 

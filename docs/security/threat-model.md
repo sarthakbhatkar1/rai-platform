@@ -142,7 +142,7 @@ Severity reflects impact if exploited today. "Phase" is when the fix is planned.
 |---|---|---|---|
 | G1 | ~~Redis unauthenticated and fully trusted.~~ **Mostly fixed:** Compose runs Redis with a password and Helm takes the Redis URL (password, `rediss://` for TLS) from the Secret; scan cache entries carry an HMAC over key and value, so planted or copied entries are ignored (`test_genuine_entry_copied_to_another_key_is_ignored`, `test_scan_ignores_a_poisoned_cache_entry`) and counted (`vanllm_scan_cache_rejected_total`). Remaining: anyone holding the Redis password can still reset rate limits or trigger needless policy refetches. | Low | Keep Redis private (rule 3 below). |
 | G2 | **No encryption between services.** Prompts, completions, and service tokens cross the cluster network in plain text. | High | Phase 1: mutual TLS between services. |
-| G3 | **Stub models are the default** in Docker Compose and in the default Helm values. Stub scanners are regular expressions and keyword lists, trivially bypassed. Only `values.prod.yaml` turns real models on. | High | Partly done: real models now work and the defaults run on a CPU with no Hugging Face login (verified by `services/guardrail/tests/models`, run in the `models` CI workflow); the guardrail logs a warning at startup in stub mode. Still to do: real models by default in Compose and Helm. **Never run stub mode in production.** |
+| G3 | ~~Stub models are the default.~~ **Fixed:** Docker Compose and every Helm values file run the real models by default, on a CPU with no Hugging Face login (verified by `services/guardrail/tests/models`, run in the `models` CI workflow). Stubs need an explicit `GUARDRAIL_STUB_MODELS=true`, and the guardrail logs a warning at startup when they are on. Only CI's smoke test uses them. **Never run stub mode in production.** | High | Done. |
 | G4 | ~~Long messages only partly scanned.~~ **Fixed:** classifier scanners (jailbreak, HAP) now scan long text in overlapping windows; verified with a real model catching an injection placed after 1,000+ tokens (`test_injection_after_the_first_window_is_detected`). The generative judges (Granite Guardian, Llama Guard) have long contexts and read the whole message. | Closed | |
 | G5 | ~~Some policies send unredacted input to the provider.~~ **Fixed:** the management API rejects (422) a redacting guardrail in parallel mode or in or after the first `run_llm` stage, and a conditional policy whose enabled guardrail is in no stage; rollback checks too (`test_policy_validation.py`). A conditional `run_llm` stage now also applies earlier stages' redactions, which it previously ignored (`test_model_started_in_a_later_stage_gets_earlier_redactions`). The default mode is sequential. | Closed | |
 | G6 | **Only one redaction survives when several guardrails redact the same text.** Harmless today, because only the PII scanner redacts. | Medium (latent) | Fix before adding a second redacting scanner: apply redactions in sequence. |
@@ -154,16 +154,18 @@ Severity reflects impact if exploited today. "Phase" is when the fix is planned.
 | G12 | **No request size limits.** Very large messages tie up scanners and memory. | Low | Phase 1: per-request and per-message limits at the gateway. |
 | G13 | **Kubernetes hardening is partial.** Pods run as non-root, but there are no NetworkPolicies, no read-only root filesystem, and capabilities are not dropped. | Low (High if the cluster is shared) | Phase 1: add NetworkPolicies and a restricted security context. |
 | G14 | **Unpinned supply chain.** Images are pulled by tag (`uv:latest`, LiteLLM `main-stable`, base images), and GitHub Actions by version tag rather than commit. | Low | Pin by digest and commit; add dependency scanning. |
-| G15 | **The gateway serves `/docs` and `/openapi.json` without authentication.** | Low | Disable in production builds. |
-| G16 | **No vulnerability disclosure process.** There is no SECURITY.md. | Process | Add one before the repository is public. |
+| G15 | ~~The gateway serves `/docs` and `/openapi.json` without authentication.~~ **Mostly fixed:** the Rust gateway, now the default, serves neither. The Python gateway (`docker-compose.python.yml`) still does, until it is retired. | Low | Retire the Python gateway (ADR 005). |
+| G16 | ~~No vulnerability disclosure process.~~ **Fixed:** [SECURITY.md](../../SECURITY.md) asks for private reports through GitHub, with response targets and scope. | Process | Done. Private vulnerability reporting must stay enabled in the repository settings. |
 
 ## 6. Requirements for operators
 
 Until the gaps above are closed, a deployment is only as safe as these rules:
 
-1. **Use real models.** Deploy with `values.prod.yaml` (or set
-   `GUARDRAIL_STUB_MODELS=false`). Stub mode provides demonstration-level
-   protection only.
+1. **Use real models.** They are the default; never set
+   `GUARDRAIL_STUB_MODELS=true` outside development. Stub mode provides
+   demonstration-level protection only. In Kubernetes, give the guardrail a
+   PersistentVolumeClaim for its model cache (`guardrail.modelCache`) so new
+   pods do not each download the weights.
 2. **Expose only the gateway.** Management, guardrail, LiteLLM, Redis, and
    Postgres must not be reachable from outside the cluster. The Docker Compose
    file publishes every port and uses default credentials; it is for local

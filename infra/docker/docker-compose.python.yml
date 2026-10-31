@@ -1,0 +1,14 @@
+# Override that runs the Python gateway (services/gateway) in place of the Rust
+# one, until it is retired (ADR 005). It serves the VanLLM API (/v1/chat,
+# /v1/complete) only: no OpenAI compatible endpoint, streaming, usage, or
+# budgets, and it refuses scoped keys. Combine it with the other files:
+#
+#   docker compose -f infra/docker/docker-compose.yml \
+#     -f infra/docker/docker-compose.python.yml up --build --wait gateway
+
+services:
+  gateway:
+    build:
+      dockerfile: services/gateway/Dockerfile
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready')"]

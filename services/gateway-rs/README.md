@@ -120,7 +120,7 @@ To run the Docker Compose stack with this gateway, add the override file:
 
 ```sh
 docker compose -f infra/docker/docker-compose.yml \
-  -f infra/docker/docker-compose.rust.yml up --build --wait gateway
+  up --build --wait gateway
 ```
 
 With Helm, set `gateway.image.repository=vanllm-gateway-rs`.

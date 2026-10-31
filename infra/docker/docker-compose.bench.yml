@@ -1,14 +1,13 @@
 # Override for benchmarking the gateway (bench/README.md). The gateway calls a
 # fast mock model with a fixed delay instead of LiteLLM, so the numbers are the
 # gateway's, and its CPU and memory are capped so runs on different machines
-# compare. Combine with docker-compose.rust.yml to benchmark the Rust gateway:
+# compare. Add docker-compose.python.yml to benchmark the Python gateway:
 #
 #   docker compose -f infra/docker/docker-compose.yml \
-#     -f infra/docker/docker-compose.bench.yml \
-#     -f infra/docker/docker-compose.rust.yml up --build --wait gateway bench-mock
+#     -f infra/docker/docker-compose.bench.yml up --build --wait gateway bench-mock
 #
-# Set GUARDRAIL_STUB_MODELS=false for the real scanners; with the default stubs,
-# the guardrail scenarios measure stubs, not models.
+# The guardrail runs the real models, as by default; with
+# GUARDRAIL_STUB_MODELS=true the guardrail scenarios would measure stubs.
 
 services:
   bench-mock:

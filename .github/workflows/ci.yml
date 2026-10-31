@@ -164,9 +164,11 @@ jobs:
 
   # Runs the real docker compose stack (images, migrations, Redis, Postgres,
   # gRPC between services) and drives it end to end with scripts/smoke_test.py.
-  # A mock model replaces LiteLLM, so no provider keys are needed. It runs once
-  # with each gateway: the unchanged smoke test is what keeps the Rust gateway
-  # in step with the Python one (ADR 005).
+  # A mock model replaces LiteLLM, so no provider keys are needed, and the
+  # guardrail runs stub models, so no weights are downloaded (the models
+  # workflow covers the real ones). It runs once with each gateway: the
+  # unchanged smoke test keeps the Python gateway in step until it is retired
+  # (ADR 005).
   smoke:
     needs: [lint, test]
     runs-on: ubuntu-latest
@@ -174,13 +176,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - gateway: python
           # Only the Rust gateway has the OpenAI compatible endpoint, which
           # --openai drives with the official OpenAI SDK.
           - gateway: rust
-            compose_extra: -f infra/docker/docker-compose.rust.yml
             smoke_args: --openai
+          - gateway: python
+            compose_extra: -f infra/docker/docker-compose.python.yml
     env:
+      GUARDRAIL_STUB_MODELS: "true"
+      GUARDRAIL_INSTALL_MODELS: "false"
       COMPOSE: >-
         docker compose -f infra/docker/docker-compose.yml -f infra/docker/docker-compose.smoke.yml
         ${{ matrix.compose_extra }}
