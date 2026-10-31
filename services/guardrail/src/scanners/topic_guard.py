@@ -21,6 +21,9 @@ from src.scanners import get_inference_executor
 
 _log = get_logger(__name__)
 
+# The embedding model behind topic-guard-minilm-v1 (Apache 2.0, no login).
+MODEL_ID = "sentence-transformers/all-MiniLM-L6-v2"
+
 # Minimum cosine similarity to any allowed centroid for content to be on topic.
 DEFAULT_SIMILARITY_THRESHOLD = 0.35
 
@@ -56,9 +59,9 @@ class TopicGuardScanner(BaseScanner):
 
         loop = asyncio.get_running_loop()
         executor = get_inference_executor(self._settings.inference_thread_pool_size)
-        model_id = self._settings.topic_model
+        cache_dir = self._settings.model_cache_dir or None
         self._model = await loop.run_in_executor(
-            executor, lambda: SentenceTransformer(model_id)
+            executor, lambda: SentenceTransformer(MODEL_ID, cache_folder=cache_dir)
         )
 
     async def _scan_impl(

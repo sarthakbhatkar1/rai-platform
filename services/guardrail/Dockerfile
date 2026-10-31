@@ -58,10 +58,14 @@ FROM python:3.11-slim AS runtime
 
 ENV PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:${PATH}" \
-    PYTHONPATH="/app"
+    PYTHONPATH="/app" \
+    HF_HOME="/models"
 
-# Create a non-root user to run the service.
-RUN groupadd --system vanllm && useradd --system --gid vanllm --create-home vanllm
+# Create a non-root user to run the service, and the model cache it writes to.
+# Weights download here on first start; mount a volume at /models to keep them
+# across restarts.
+RUN groupadd --system vanllm && useradd --system --gid vanllm --create-home vanllm \
+    && mkdir -p /models && chown vanllm:vanllm /models
 
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /build/services/guardrail /app

@@ -30,6 +30,9 @@ models = [
     "transformers>=4.40",
     "torch>=2.2",
     "sentence-transformers>=2.7",
+    # spaCy pipeline used by Presidio (GUARDRAIL_PII_SPACY_MODEL). Published
+    # only as a GitHub release asset, not on PyPI.
+    "en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
 ]
 gpu = ["vllm>=0.4"]
 dev = ["vanllm-testing", "pytest>=8.0", "pytest-asyncio>=0.23", "ruff>=0.4", "mypy>=1.9"]

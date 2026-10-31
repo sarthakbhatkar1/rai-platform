@@ -44,14 +44,14 @@ class TenantPolicyFactory:
             "input_guardrails": [
                 GuardrailConfig(guardrail_id="pii-v1", enabled=True, direction=["input"]),
                 GuardrailConfig(
-                    guardrail_id="jailbreak-promptguard-v2",
+                    guardrail_id="jailbreak-protectai-v2",
                     enabled=True,
                     direction=["input"],
                 ),
             ],
             "output_guardrails": [
                 GuardrailConfig(
-                    guardrail_id="content-safety-llamaguard-4",
+                    guardrail_id="content-safety-hap-38m",
                     enabled=True,
                     direction=["output"],
                 ),

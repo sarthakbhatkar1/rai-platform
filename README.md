@@ -149,13 +149,13 @@ curl -fsS http://localhost:8003/v1/tenants/tenant-demo/policy \
       "input_guardrails": [
         {"guardrail_id": "pii-v1", "enabled": true, "direction": ["input"],
          "parameters": {"entities": ["US_SSN", "CREDIT_CARD", "EMAIL_ADDRESS"]}},
-        {"guardrail_id": "jailbreak-promptguard-v2", "enabled": true, "direction": ["input"]}
+        {"guardrail_id": "jailbreak-protectai-v2", "enabled": true, "direction": ["input"]}
       ],
       "output_guardrails": [
-        {"guardrail_id": "content-safety-llamaguard-4", "enabled": true, "direction": ["output"]}
+        {"guardrail_id": "content-safety-hap-38m", "enabled": true, "direction": ["output"]}
       ],
       "stages": [
-        {"name": "jailbreak", "guardrail_ids": ["jailbreak-promptguard-v2"], "run_llm": false, "blocking": true},
+        {"name": "jailbreak", "guardrail_ids": ["jailbreak-protectai-v2"], "run_llm": false, "blocking": true},
         {"name": "pii", "guardrail_ids": ["pii-v1"], "run_llm": false, "blocking": true}
       ],
       "fail_mode": "fail_closed",

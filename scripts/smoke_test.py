@@ -75,7 +75,7 @@ class Smoke:
         ]
         if jailbreak:
             input_guardrails.append(
-                {"guardrail_id": "jailbreak-promptguard-v2", "direction": ["input"]}
+                {"guardrail_id": "jailbreak-protectai-v2", "direction": ["input"]}
             )
         return {
             "policy": {

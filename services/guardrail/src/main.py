@@ -53,6 +53,14 @@ def _build_app(settings: GuardrailSettings) -> FastAPI:
             # Refuse to expose scans, and the audit writes they trigger, to
             # unauthenticated callers.
             raise RuntimeError("GUARDRAIL_SERVICE_TOKEN must be set")
+        if settings.stub_models:
+            # Stub scanners are keyword and regex heuristics. Say so loudly, so
+            # a deployment that forgot to turn them off is noticed.
+            log.warning(
+                "stub_models_enabled",
+                detail="guardrails use keyword heuristics, not models; "
+                "never run stub mode in production (GUARDRAIL_STUB_MODELS=false)",
+            )
 
         redis_client = redis.from_url(settings.redis_url, decode_responses=True)
         cache = ResultCache(redis_client, ttl_seconds=settings.cache_ttl_seconds)

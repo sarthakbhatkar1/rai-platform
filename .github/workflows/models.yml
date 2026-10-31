@@ -1,0 +1,64 @@
+name: models
+
+# Tests the guardrail scanners against the real models (services/guardrail/
+# tests/models), which the main ci workflow skips because of the download size.
+# Runs when guardrail code changes; the 2.5B Granite Guardian tier only when
+# started by hand with "broad" ticked.
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - "services/guardrail/**"
+      - "packages/**"
+      - ".github/workflows/models.yml"
+  push:
+    branches: [master]
+    paths:
+      - "services/guardrail/**"
+      - "packages/**"
+      - ".github/workflows/models.yml"
+  workflow_dispatch:
+    inputs:
+      broad:
+        description: "Also test the 2.5B Granite Guardian model (about 6 GB of memory)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  real-models:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      HF_HOME: ${{ github.workspace }}/.hf-cache
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+      - name: Set up Python
+        run: uv python install 3.11
+      - name: Cache model weights
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.hf-cache
+          key: hf-${{ hashFiles('services/guardrail/src/scanners/**', 'services/guardrail/src/registry/loader.py') }}
+          restore-keys: hf-
+      - name: Install the guardrail with real models
+        working-directory: services/guardrail
+        run: |
+          uv venv
+          # CPU-only PyTorch first, so the models extra does not pull the CUDA build.
+          uv pip install --index-url https://download.pytorch.org/whl/cpu torch
+          uv pip install -e ".[models,dev]" ../../packages/vanllm-commons ../../packages/vanllm-testing
+          uv pip install grpcio-tools
+          uv run python ../../scripts/gen_proto.py
+      - name: Test the real models
+        working-directory: services/guardrail
+        env:
+          GUARDRAIL_TEST_REAL_MODELS: "1"
+          GUARDRAIL_TEST_BROAD_MODEL: ${{ inputs.broad && '1' || '0' }}
+          GUARDRAIL_SERVICE_TOKEN: test-service-token
+        run: uv run pytest tests/models -v -rs

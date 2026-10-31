@@ -34,14 +34,14 @@ def _sample_policy() -> dict:
         "input_guardrails": [
             {"guardrail_id": "pii-v1", "enabled": True, "direction": ["input"]},
             {
-                "guardrail_id": "jailbreak-promptguard-v2",
+                "guardrail_id": "jailbreak-protectai-v2",
                 "enabled": True,
                 "direction": ["input"],
             },
         ],
         "output_guardrails": [
             {
-                "guardrail_id": "content-safety-llamaguard-4",
+                "guardrail_id": "content-safety-hap-38m",
                 "enabled": True,
                 "direction": ["output"],
             }

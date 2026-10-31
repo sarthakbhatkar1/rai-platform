@@ -65,6 +65,7 @@ class PiiScanner(BaseScanner):
             return
         try:
             from presidio_analyzer import AnalyzerEngine
+            from presidio_analyzer.nlp_engine import NlpEngineProvider
             from presidio_anonymizer import AnonymizerEngine
         except ImportError as exc:  # pragma: no cover - import guard
             raise GuardrailError(
@@ -72,9 +73,32 @@ class PiiScanner(BaseScanner):
                 code="model_load_failed",
             ) from exc
 
+        spacy_model = self._settings.pii_spacy_model
+
+        def build_analyzer() -> Any:
+            # Presidio defaults to the large spaCy model; the default entities
+            # are pattern based, so the configured (by default small) model is
+            # enough and avoids a ~560 MB download.
+            provider = NlpEngineProvider(
+                nlp_configuration={
+                    "nlp_engine_name": "spacy",
+                    "models": [{"lang_code": "en", "model_name": spacy_model}],
+                }
+            )
+            return AnalyzerEngine(
+                nlp_engine=provider.create_engine(), supported_languages=["en"]
+            )
+
         loop = asyncio.get_running_loop()
         executor = get_inference_executor(self._settings.inference_thread_pool_size)
-        self._analyzer = await loop.run_in_executor(executor, AnalyzerEngine)
+        try:
+            self._analyzer = await loop.run_in_executor(executor, build_analyzer)
+        except OSError as exc:
+            # spaCy raises OSError when the pipeline package is not installed.
+            raise GuardrailError(
+                f"spaCy model {spacy_model} is not installed; install the models extra",
+                code="model_load_failed",
+            ) from exc
         self._anonymizer = await loop.run_in_executor(executor, AnonymizerEngine)
 
     async def _scan_impl(
@@ -83,6 +107,9 @@ class PiiScanner(BaseScanner):
         """Detect PII and return a REDACT verdict when entities are found."""
 
         entities = parameters.get("entities") or DEFAULT_ENTITIES
+        # Presidio confidence below which a match is ignored. 0 keeps every
+        # match: for PII, a redacted false positive is the safer mistake.
+        score_threshold = float(parameters.get("score_threshold", 0.0))
 
         if self._settings.stub_models:
             return self._scan_stub(content, entities)
@@ -90,18 +117,21 @@ class PiiScanner(BaseScanner):
         loop = asyncio.get_running_loop()
         executor = get_inference_executor(self._settings.inference_thread_pool_size)
         return await loop.run_in_executor(
-            executor, self._scan_presidio, content, entities
+            executor, self._scan_presidio, content, entities, score_threshold
         )
 
     def _scan_presidio(
-        self, content: str, entities: list[str]
+        self, content: str, entities: list[str], score_threshold: float
     ) -> tuple[Verdict, float, list[str], str | None]:
         """Run Presidio analysis and anonymization synchronously."""
 
         from presidio_anonymizer.entities import OperatorConfig
 
         results = self._analyzer.analyze(
-            text=content, entities=entities, language="en"
+            text=content,
+            entities=entities,
+            language="en",
+            score_threshold=score_threshold,
         )
         if not results:
             return Verdict.PASS, 1.0, [], None
