@@ -297,6 +297,145 @@ paths:
       responses:
         "204":
           description: Deleted
+  /v1/prices:
+    get:
+      summary: List model prices
+      operationId: listPrices
+      responses:
+        "200":
+          description: Every model price, by model name
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Price"
+  /v1/prices/{model}:
+    parameters:
+      - name: model
+        in: path
+        required: true
+        description: The model name as callers send it; may contain slashes.
+        schema:
+          type: string
+    put:
+      summary: Set a model's price
+      description: >
+        Creates or replaces the price. Applies to usage recorded from now on;
+        recorded usage keeps the cost it was recorded with.
+      operationId: setPrice
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [input_usd_per_mtok, output_usd_per_mtok]
+              properties:
+                input_usd_per_mtok:
+                  $ref: "#/components/schemas/Usd"
+                output_usd_per_mtok:
+                  $ref: "#/components/schemas/Usd"
+      responses:
+        "200":
+          description: The stored price
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Price"
+    delete:
+      summary: Remove a model's price
+      description: Later usage of the model is recorded without a cost.
+      operationId: deletePrice
+      responses:
+        "204":
+          description: Removed
+        "404":
+          description: The model has no price (code price_not_found)
+  /v1/usage/events:
+    post:
+      summary: Record usage events (gateway only, service token)
+      description: >
+        Stored before the response. Events whose event_id is already stored
+        are skipped, so a batch can be sent again safely. Each event is priced
+        at the model's current price.
+      operationId: recordUsage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [events]
+              properties:
+                events:
+                  type: array
+                  maxItems: 1000
+                  items:
+                    $ref: "#/components/schemas/UsageEvent"
+      responses:
+        "200":
+          description: How many were stored, and how many were repeats
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  recorded:
+                    type: integer
+                  duplicates:
+                    type: integer
+  /v1/usage:
+    get:
+      summary: Usage report
+      description: >
+        Requests, tokens, and cost, grouped and filtered. Fields not grouped
+        by are null in each row. Without group_by, one row with the totals.
+      operationId: usageReport
+      parameters:
+        - name: tenant_id
+          in: query
+          schema:
+            type: string
+        - name: key_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: model
+          in: query
+          schema:
+            type: string
+        - name: since
+          in: query
+          description: First UTC day included.
+          schema:
+            type: string
+            format: date
+        - name: until
+          in: query
+          description: Last UTC day included.
+          schema:
+            type: string
+            format: date
+        - name: group_by
+          in: query
+          description: Comma separated, any of tenant, key, model, day.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: One row per group
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/UsageReportRow"
+        "400":
+          description: An unknown group (code invalid_group)
   /v1/audit:
     get:
       summary: Query the audit log
@@ -449,6 +588,84 @@ components:
       schema:
         type: string
   schemas:
+    Usd:
+      type: string
+      description: >
+        A US dollar amount as a decimal string, to nine decimal places, so it
+        stays exact. Numbers are accepted on input.
+      example: "0.150000000"
+    Price:
+      type: object
+      properties:
+        model:
+          type: string
+        input_usd_per_mtok:
+          $ref: "#/components/schemas/Usd"
+        output_usd_per_mtok:
+          $ref: "#/components/schemas/Usd"
+        updated_at:
+          type: string
+          format: date-time
+    UsageEvent:
+      type: object
+      additionalProperties: false
+      required: [event_id, tenant_id, turn_id, model, prompt_tokens, completion_tokens]
+      properties:
+        event_id:
+          type: string
+          format: uuid
+          description: Chosen by the gateway; an event already stored is skipped.
+        tenant_id:
+          type: string
+        key_id:
+          type: string
+          format: uuid
+          nullable: true
+        turn_id:
+          type: string
+          format: uuid
+        model:
+          type: string
+        prompt_tokens:
+          type: integer
+          minimum: 0
+        completion_tokens:
+          type: integer
+          minimum: 0
+        estimated:
+          type: boolean
+          default: false
+          description: The model reported no usage, so the gateway estimated it.
+    UsageReportRow:
+      type: object
+      properties:
+        tenant_id:
+          type: string
+          nullable: true
+        key_id:
+          type: string
+          format: uuid
+          nullable: true
+        model:
+          type: string
+          nullable: true
+        day:
+          type: string
+          format: date
+          nullable: true
+        requests:
+          type: integer
+        prompt_tokens:
+          type: integer
+        completion_tokens:
+          type: integer
+        cost_usd:
+          $ref: "#/components/schemas/Usd"
+        unpriced_requests:
+          type: integer
+          description: Requests for models that had no price; not in cost_usd.
+        estimated_requests:
+          type: integer
     ApiKeyScope:
       type: object
       additionalProperties: false

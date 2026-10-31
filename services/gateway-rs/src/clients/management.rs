@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::error::GatewayError;
 use crate::policy::TenantPolicy;
+use crate::usage::UsageEvent;
 
 const TARGET: &str = "management";
 
@@ -147,6 +148,27 @@ impl ManagementClient {
                 scope: a.key.unwrap_or_default(),
             })
         }))
+    }
+
+    /// Store a batch of usage events. Management skips events it already has,
+    /// so a batch that may or may not have arrived can be sent again.
+    pub async fn record_usage(&self, events: &[UsageEvent]) -> Result<(), GatewayError> {
+        let response = self
+            .http
+            .post(self.url(&["v1", "usage", "events"]))
+            .json(&json!({ "events": events }))
+            .send()
+            .await
+            .map_err(|e| GatewayError::upstream(TARGET, format!("management usage error: {e}")))?;
+        let status = response.status();
+        if status.is_success() {
+            Ok(())
+        } else {
+            Err(GatewayError::upstream(
+                TARGET,
+                format!("management usage returned {}", status.as_u16()),
+            ))
+        }
     }
 
     /// POST to /v1/auth/{action}. None when management refuses the gateway's

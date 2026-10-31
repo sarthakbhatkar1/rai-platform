@@ -173,11 +173,54 @@ scope, which is all an older management can have.
 Budgets (spend limits per key) are left to usage tracking, since they need
 real token counts from replies, streamed ones included, not estimates.
 
+### Milestone 5: usage tracking
+
+The gateway records the tokens of every model call, and management prices
+and stores them:
+
+- Admins set each model's price in USD per million tokens (`PUT
+  /v1/prices/{model}`). Prices live in their own table rather than the model
+  registry, whose rows may repeat a model for different tenants and which
+  nothing reads yet. One price per model name, as callers name it.
+- Each event's cost is computed when it is recorded and stored with it, so a
+  price change applies from then on and never rewrites history. Usage of a
+  model with no price is recorded without a cost and counted apart in
+  reports.
+- `GET /v1/usage` reports requests, tokens, and cost, grouped by any of
+  tenant, key, model, and UTC day, and filtered by the same and a day range.
+
+What counts as usage:
+
+- Tokens come from the model's own `usage`. For streams, the gateway always
+  asks the model for it (`stream_options.include_usage`), and passes the
+  usage event on only if the caller asked for it too, so callers see the
+  stream they would see without the gateway.
+- Every model call is metered from the moment it starts, so none goes
+  unrecorded: a reply blocked on output still counts (the model did the
+  work); a call cut short (a parallel call aborted because the input was
+  blocked, or a caller that disconnected) counts its prompt, estimated; a
+  call the model refused or that failed counts nothing.
+- Where the model reports nothing, tokens are estimated from the text (four
+  characters per token) and the event is marked estimated.
+
+Delivery: the gateway queues events and sends them to management in batches
+(`GATEWAY_USAGE_FLUSH_INTERVAL_SECONDS`, default 1), retrying a failed batch
+with backoff. Each event carries an id the gateway chose, so a batch that
+arrives twice is stored once. The id is not the turn id: callers choose turn
+ids on `/v1/chat`, and reusing one must not make usage disappear. Recording
+never makes a request wait; a full queue (`GATEWAY_USAGE_QUEUE_SIZE`, default
+10000) or a batch still undelivered after five tries is dropped and counted
+in `vanllm_usage_dropped_total`, so reports undercount by exactly that. On
+shutdown the gateway sends what is queued, waiting up to five seconds.
+
+Only the Rust gateway records usage; traffic through the Python gateway is
+not in the reports.
+
 ### Later milestones
 
-In rough order: usage and cost tracking from real token counts (and budgets
-per key with it), routing with retries and fallbacks, an in-gateway key cache
-(threat model G10), request size limits (G12), and TLS between services
+In rough order: budgets per key and per tenant in USD, enforced from the
+recorded usage; routing with retries and fallbacks; an in-gateway key cache
+(threat model G10); request size limits (G12); and TLS between services
 (G2).
 
 ### Libraries

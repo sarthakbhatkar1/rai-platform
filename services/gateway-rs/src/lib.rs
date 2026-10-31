@@ -11,6 +11,7 @@ pub mod policy;
 pub mod policy_cache;
 pub mod rate_limiter;
 pub mod streaming;
+pub mod usage;
 
 use std::sync::Arc;
 
@@ -25,10 +26,12 @@ use crate::config::Settings;
 use crate::orchestrator::{Dependencies, StreamSettings};
 use crate::policy_cache::PolicyCache;
 use crate::rate_limiter::RateLimiter;
+use crate::usage::UsageRecorder;
 
 /// Build the application state from settings. Nothing connects yet: Redis,
 /// the guardrail, and management are reached on first use, so the gateway
-/// starts while its dependencies are still coming up.
+/// starts while its dependencies are still coming up. Starts the usage
+/// delivery task, so it must be called inside a Tokio runtime.
 pub fn build_state(settings: &Settings) -> Result<(Arc<AppState>, redis::Client), String> {
     let breaker = |name| {
         CircuitBreaker::new(
@@ -56,6 +59,11 @@ pub fn build_state(settings: &Settings) -> Result<(Arc<AppState>, redis::Client)
             window_chars: settings.stream_window_chars,
             context_chars: settings.stream_context_chars,
         },
+        usage: UsageRecorder::start(
+            management.clone(),
+            settings.usage_flush_interval,
+            settings.usage_queue_size,
+        ),
     };
 
     let redis_client = redis::Client::open(settings.redis_url.as_str())

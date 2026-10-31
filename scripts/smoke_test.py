@@ -14,7 +14,9 @@ Pass --openai to also drive the gateway's OpenAI compatible endpoint with the
 official OpenAI Python SDK (pip install openai), changing only its base URL.
 Only the Rust gateway (services/gateway-rs) has that endpoint, and only it
 enforces scoped keys, so --openai also checks a scoped key's limits; without
-it, the check is that a scoped key is refused.
+it, the check is that a scoped key is refused. Only the Rust gateway records
+usage, so --openai also checks the usage report (it sets, then removes, a price
+for a model name unique to the run).
 
 Creates its own uniquely named tenant, so it never touches existing data.
 Exits non zero if any check fails.
@@ -28,6 +30,7 @@ import sys
 import time
 import uuid
 from collections.abc import Callable
+from decimal import Decimal
 from typing import Any
 
 import httpx
@@ -142,6 +145,7 @@ class Smoke:
         self.guardrails()
         if self.args.openai:
             self.openai_sdk()
+            self.usage()
         self.scoped_keys()
         self.audit()
         self.policy_reload()
@@ -426,6 +430,63 @@ class Smoke:
             "OpenAI SDK: a blocked streamed request raises BadRequestError",
             code == "content_policy_violation",
             f"code {code}",
+        )
+
+    def usage(self) -> None:
+        """Usage of complete and streamed replies, priced and reported."""
+
+        model = f"{self.tenant}-model"
+        price = {"input_usd_per_mtok": "0.5", "output_usd_per_mtok": "1.5"}
+        r = self.management.put(f"/v1/prices/{model}", json=price, headers=self.admin)
+        self.check("set a model price", r.status_code == 200, r.text[:200])
+        try:
+            self._usage(model)
+        finally:
+            self.management.delete(f"/v1/prices/{model}", headers=self.admin)
+
+    def _usage(self, model: str) -> None:
+        client = self.openai_client()
+        messages = [{"role": "user", "content": "count my tokens please"}]
+        client.chat.completions.create(model=model, messages=messages)
+        plain = list(client.chat.completions.create(model=model, messages=messages, stream=True))
+        asked = list(
+            client.chat.completions.create(
+                model=model,
+                messages=messages,
+                stream=True,
+                stream_options={"include_usage": True},
+            )
+        )
+        self.check(
+            "OpenAI SDK: a stream carries usage only when the caller asks",
+            all(c.usage is None for c in plain) and asked[-1].usage is not None,
+            f"last chunks: {plain[-1]!r} / {asked[-1]!r}",
+        )
+
+        def report() -> list[dict[str, Any]]:
+            r = self.management.get(
+                "/v1/usage",
+                params={"tenant_id": self.tenant, "model": model},
+                headers=self.admin,
+            )
+            return r.json() if r.status_code == 200 else []
+
+        self.check(
+            "usage of complete and streamed replies reaches the report",
+            self.eventually(lambda: (report() or [{}])[0].get("requests") == 3, 10),
+            str(report()),
+        )
+        [row] = report() or [{}]
+        # The mock counts a token per word: 4 in, and "echo: count my tokens
+        # please" is 5 out.
+        expected = (3 * 4 * Decimal("0.5") + 3 * 5 * Decimal("1.5")) / 1_000_000
+        self.check(
+            "usage is counted from the model's report and priced",
+            row.get("prompt_tokens") == 12
+            and row.get("completion_tokens") == 15
+            and row.get("estimated_requests") == 0
+            and Decimal(row.get("cost_usd", "0")) == expected,
+            str(row),
         )
 
     def scoped_keys(self) -> None:
