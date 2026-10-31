@@ -34,7 +34,7 @@ from src.db.session import dispose_engine, get_session_factory, init_engine
 from src.services.audit_writer import AuditWriter
 from src.services.event_publisher import EventPublisher
 from src.services.policy_service import PolicyInvalidError
-from src.services.tenant_service import TenantNotFoundError
+from src.services.tenant_service import ApiKeyNotFoundError, TenantNotFoundError
 
 
 def _build_app(settings: ManagementSettings) -> FastAPI:
@@ -136,6 +136,12 @@ def _register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(TenantNotFoundError)
     async def _tenant_not_found(_req: Request, exc: TenantNotFoundError) -> JSONResponse:
+        return JSONResponse(
+            status_code=404, content={"error": exc.code, "message": exc.message}
+        )
+
+    @app.exception_handler(ApiKeyNotFoundError)
+    async def _api_key_not_found(_req: Request, exc: ApiKeyNotFoundError) -> JSONResponse:
         return JSONResponse(
             status_code=404, content={"error": exc.code, "message": exc.message}
         )

@@ -77,21 +77,51 @@ paths:
       - $ref: "#/components/parameters/TenantId"
     post:
       summary: Provision an API key
+      description: >
+        Without a body, or with every field left out, the key has no scope: it
+        can use every model the tenant can, limited only by the tenant's rate
+        limits, and never expires. A key with allowed_models or a rate limit
+        is scoped, and only gateways that enforce scopes accept it.
       operationId: createApiKey
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApiKeyScope"
       responses:
         "201":
           description: New key, plaintext shown once
           content:
             application/json:
               schema:
-                type: object
-                required: [key_id, api_key]
-                properties:
-                  key_id:
-                    type: string
-                    format: uuid
-                  api_key:
-                    type: string
+                allOf:
+                  - $ref: "#/components/schemas/ApiKey"
+                  - type: object
+                    required: [api_key]
+                    properties:
+                      api_key:
+                        type: string
+                        description: Plaintext key, shown exactly once.
+        "400":
+          description: expires_at is not in the future (code invalid_expiry)
+        "404":
+          description: No such tenant
+    get:
+      summary: List a tenant's API keys
+      description: Revoked keys included, oldest first. The keys themselves are never returned.
+      operationId: listApiKeys
+      responses:
+        "200":
+          description: The keys and their scopes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ApiKey"
+        "404":
+          description: No such tenant
   /v1/tenants/{tenant_id}/keys/{key_id}:
     parameters:
       - $ref: "#/components/parameters/TenantId"
@@ -101,12 +131,39 @@ paths:
         schema:
           type: string
           format: uuid
+    patch:
+      summary: Change an API key's scope
+      description: >
+        Fields left out are unchanged; expires_at null removes the expiry.
+        Applies on the key's next request.
+      operationId: updateApiKey
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApiKeyScope"
+      responses:
+        "200":
+          description: The updated key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKey"
+        "400":
+          description: >
+            The key is revoked (code api_key_revoked), or expires_at is not in
+            the future (code invalid_expiry)
+        "404":
+          description: No such key for this tenant (code api_key_not_found)
     delete:
       summary: Revoke an API key
       operationId: revokeApiKey
       responses:
         "204":
           description: Revoked
+        "404":
+          description: No such key for this tenant (code api_key_not_found)
   /v1/tenants/{tenant_id}/policy:
     parameters:
       - $ref: "#/components/parameters/TenantId"
@@ -306,23 +363,29 @@ paths:
                   type: string
                 key_hash:
                   type: string
+                enforces_scopes:
+                  $ref: "#/components/schemas/EnforcesScopes"
       responses:
         "200":
-          description: Validity result
+          description: Validity result, with the key's scope when valid
           content:
             application/json:
               schema:
                 type: object
+                required: [valid]
                 properties:
                   valid:
                     type: boolean
+                  key:
+                    $ref: "#/components/schemas/KeyScope"
   /v1/auth/resolve:
     post:
       summary: Find the tenant of a hashed API key
       description: >
         For callers that authenticate with only a key, such as the gateway's
-        OpenAI compatible endpoint. Valid when exactly one unrevoked key of an
-        active tenant has this hash.
+        OpenAI compatible endpoint. Valid when exactly one unrevoked, unexpired
+        key of an active tenant has this hash, and, if the key is scoped, the
+        caller enforces scopes.
       operationId: resolveKey
       requestBody:
         required: true
@@ -334,6 +397,8 @@ paths:
               properties:
                 key_hash:
                   type: string
+                enforces_scopes:
+                  $ref: "#/components/schemas/EnforcesScopes"
       responses:
         "200":
           description: The key's tenant, or valid false
@@ -348,6 +413,8 @@ paths:
                   tenant_id:
                     type: string
                     nullable: true
+                  key:
+                    $ref: "#/components/schemas/KeyScope"
 components:
   securitySchemes:
     bearerAuth:
@@ -382,6 +449,83 @@ components:
       schema:
         type: string
   schemas:
+    ApiKeyScope:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          nullable: true
+          maxLength: 255
+        allowed_models:
+          type: array
+          items:
+            type: string
+          description: Models the key may use; empty allows every model.
+        requests_per_minute:
+          type: integer
+          minimum: 0
+          description: The key's own limit, within its tenant's; 0 for none.
+        tokens_per_minute:
+          type: integer
+          minimum: 0
+          description: The key's own limit, within its tenant's; 0 for none.
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the key stops working. Needs a timezone; must be in the future.
+    ApiKey:
+      type: object
+      properties:
+        key_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          nullable: true
+        allowed_models:
+          type: array
+          items:
+            type: string
+        requests_per_minute:
+          type: integer
+        tokens_per_minute:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        revoked_at:
+          type: string
+          format: date-time
+          nullable: true
+    EnforcesScopes:
+      type: boolean
+      default: false
+      description: >
+        The caller enforces key scopes (the model allowlist and per key rate
+        limits). Scoped keys are only valid when this is true, so a gateway
+        that does not enforce scopes cannot be used to get around them.
+    KeyScope:
+      type: object
+      nullable: true
+      description: What the gateway must enforce for a valid key; null when not valid.
+      properties:
+        key_id:
+          type: string
+          format: uuid
+        allowed_models:
+          type: array
+          items:
+            type: string
+        requests_per_minute:
+          type: integer
+        tokens_per_minute:
+          type: integer
     Tenant:
       type: object
       properties:

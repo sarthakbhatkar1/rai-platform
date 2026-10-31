@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from vanllm_commons.schemas.policy import TenantPolicy
 
@@ -39,12 +39,66 @@ class TenantResponse(BaseModel):
     created_at: datetime
 
 
-class CreateApiKeyResponse(BaseModel):
-    """Response containing a newly minted plaintext API key, shown once."""
+ModelName = Annotated[str, Field(min_length=1, max_length=128)]
+
+
+class CreateApiKeyRequest(BaseModel):
+    """Optional request body to create a scoped API key.
+
+    Without a body, or with every field left out, the key has no scope: it can
+    use every model the tenant can, limited only by the tenant's rate limits,
+    and never expires.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, max_length=255)
+    allowed_models: list[ModelName] = Field(
+        default_factory=list, description="Models the key may use; empty allows all."
+    )
+    requests_per_minute: int = Field(
+        default=0, ge=0, description="Per key limit within the tenant's, 0 for none."
+    )
+    tokens_per_minute: int = Field(
+        default=0, ge=0, description="Per key limit within the tenant's, 0 for none."
+    )
+    expires_at: AwareDatetime | None = Field(
+        default=None, description="When the key stops working; must be in the future."
+    )
+
+
+class UpdateApiKeyRequest(BaseModel):
+    """Request body to change a key's scope. Fields left out are unchanged."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, max_length=255)
+    allowed_models: list[ModelName] | None = None
+    requests_per_minute: int | None = Field(default=None, ge=0)
+    tokens_per_minute: int | None = Field(default=None, ge=0)
+    expires_at: AwareDatetime | None = Field(
+        default=None, description="Null removes the expiry; a time must be in the future."
+    )
+
+
+class ApiKeyResponse(BaseModel):
+    """An API key's metadata and scope. The key itself is never returned."""
 
     model_config = ConfigDict(extra="forbid")
 
     key_id: UUID
+    name: str | None
+    allowed_models: list[str]
+    requests_per_minute: int
+    tokens_per_minute: int
+    created_at: datetime
+    expires_at: datetime | None
+    revoked_at: datetime | None
+
+
+class CreateApiKeyResponse(ApiKeyResponse):
+    """Response containing a newly minted plaintext API key, shown once."""
+
     api_key: str = Field(..., description="Plaintext key, shown exactly once.")
 
 
@@ -55,6 +109,10 @@ class VerifyKeyRequest(BaseModel):
 
     tenant_id: str
     key_hash: str
+    enforces_scopes: bool = Field(
+        default=False,
+        description="The caller enforces key scopes. Scoped keys are only valid when set.",
+    )
 
 
 class ResolveKeyRequest(BaseModel):
@@ -63,6 +121,21 @@ class ResolveKeyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     key_hash: str
+    enforces_scopes: bool = Field(
+        default=False,
+        description="The caller enforces key scopes. Scoped keys are only valid when set.",
+    )
+
+
+class KeyScope(BaseModel):
+    """What a gateway must enforce for a valid key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key_id: UUID
+    allowed_models: list[str]
+    requests_per_minute: int
+    tokens_per_minute: int
 
 
 class ResolveKeyResponse(BaseModel):
@@ -72,14 +145,16 @@ class ResolveKeyResponse(BaseModel):
 
     valid: bool
     tenant_id: str | None = None
+    key: KeyScope | None = None
 
 
 class VerifyKeyResponse(BaseModel):
-    """Response indicating whether a key hash is valid."""
+    """Response indicating whether a key hash is valid, with its scope if so."""
 
     model_config = ConfigDict(extra="forbid")
 
     valid: bool
+    key: KeyScope | None = None
 
 
 class CreatePolicyRequest(BaseModel):

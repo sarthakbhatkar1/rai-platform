@@ -4,12 +4,53 @@
 use std::time::Duration;
 
 use reqwest::{StatusCode, Url, header};
+use serde::Deserialize;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::error::GatewayError;
 use crate::policy::TenantPolicy;
 
 const TARGET: &str = "management";
+
+/// What a key may do, beyond its tenant's policy. The default, no scope,
+/// allows every model and adds no rate limits.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct KeyScope {
+    pub key_id: Option<Uuid>,
+    /// Empty allows every model.
+    #[serde(default)]
+    pub allowed_models: Vec<String>,
+    /// Zero means no limit beyond the tenant's.
+    #[serde(default)]
+    pub requests_per_minute: u64,
+    #[serde(default)]
+    pub tokens_per_minute: u64,
+}
+
+impl KeyScope {
+    pub fn allows_model(&self, model: &str) -> bool {
+        self.allowed_models.is_empty() || self.allowed_models.iter().any(|m| m == model)
+    }
+}
+
+/// A key management accepted: its tenant and its scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedKey {
+    pub tenant_id: String,
+    pub scope: KeyScope,
+}
+
+/// Management's answer to verify and resolve.
+#[derive(Debug, Deserialize)]
+struct AuthAnswer {
+    valid: bool,
+    #[serde(default)]
+    tenant_id: Option<String>,
+    /// Absent from a management that predates scoped keys, which has none.
+    #[serde(default)]
+    key: Option<KeyScope>,
+}
 
 #[derive(Clone, Debug)]
 pub struct ManagementClient {
@@ -73,36 +114,48 @@ impl ManagementClient {
         })
     }
 
-    /// Verify a hashed API key. Ok(false) means the key is not valid for the
-    /// tenant (unknown, revoked, or the tenant is suspended).
+    /// Verify a hashed API key against the tenant it claims. None means the
+    /// key is not valid for the tenant (unknown, revoked, expired, or the
+    /// tenant is suspended).
+    ///
+    /// Both calls tell management this gateway enforces key scopes; scoped
+    /// keys are only valid for gateways that do.
     pub async fn verify_api_key(
         &self,
         tenant_id: &str,
         key_hash: &str,
-    ) -> Result<bool, GatewayError> {
-        let body = json!({ "tenant_id": tenant_id, "key_hash": key_hash });
+    ) -> Result<Option<VerifiedKey>, GatewayError> {
+        let body = json!({ "tenant_id": tenant_id, "key_hash": key_hash, "enforces_scopes": true });
         let answer = self.auth_call("verify", &body).await?;
-        Ok(answer.is_some_and(|a| a.get("valid").and_then(Value::as_bool) == Some(true)))
+        Ok(answer.filter(|a| a.valid).map(|a| VerifiedKey {
+            tenant_id: tenant_id.to_owned(),
+            scope: a.key.unwrap_or_default(),
+        }))
     }
 
-    /// The tenant of a hashed API key, from the key alone, or None when the
-    /// key is not valid.
-    pub async fn resolve_api_key(&self, key_hash: &str) -> Result<Option<String>, GatewayError> {
-        let answer = self
-            .auth_call("resolve", &json!({ "key_hash": key_hash }))
-            .await?;
-        Ok(answer
-            .filter(|a| a.get("valid").and_then(Value::as_bool) == Some(true))
-            .and_then(|a| {
-                a.get("tenant_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            }))
+    /// A hashed API key's tenant and scope, from the key alone, or None when
+    /// the key is not valid.
+    pub async fn resolve_api_key(
+        &self,
+        key_hash: &str,
+    ) -> Result<Option<VerifiedKey>, GatewayError> {
+        let body = json!({ "key_hash": key_hash, "enforces_scopes": true });
+        let answer = self.auth_call("resolve", &body).await?;
+        Ok(answer.filter(|a| a.valid).and_then(|a| {
+            Some(VerifiedKey {
+                tenant_id: a.tenant_id?,
+                scope: a.key.unwrap_or_default(),
+            })
+        }))
     }
 
     /// POST to /v1/auth/{action}. None when management refuses the gateway's
     /// token (treated as an invalid key, as in the Python gateway).
-    async fn auth_call(&self, action: &str, body: &Value) -> Result<Option<Value>, GatewayError> {
+    async fn auth_call(
+        &self,
+        action: &str,
+        body: &Value,
+    ) -> Result<Option<AuthAnswer>, GatewayError> {
         let unavailable =
             |e: String| GatewayError::upstream(TARGET, format!("management auth error: {e}"));
         let response = self
@@ -140,5 +193,40 @@ mod tests {
             url.as_str(),
             "http://management:8003/v1/tenants/..%2Fauth%2Fverify%3Fx/policy"
         );
+    }
+
+    #[test]
+    fn a_key_without_an_allowlist_may_use_any_model() {
+        let open = KeyScope::default();
+        assert!(open.allows_model("gpt-4o"));
+        let scoped = KeyScope {
+            allowed_models: vec!["mock-model".into()],
+            ..KeyScope::default()
+        };
+        assert!(scoped.allows_model("mock-model"));
+        assert!(!scoped.allows_model("gpt-4o"));
+        assert!(!scoped.allows_model("Mock-Model"));
+        assert!(!scoped.allows_model(""));
+    }
+
+    #[test]
+    fn answers_from_management_without_a_scope_mean_no_scope() {
+        let answer: AuthAnswer = serde_json::from_value(json!({"valid": true})).unwrap();
+        assert_eq!(answer.key.unwrap_or_default(), KeyScope::default());
+        let answer: AuthAnswer = serde_json::from_value(json!({
+            "valid": true,
+            "tenant_id": "t1",
+            "key": {
+                "key_id": "6f1f6c1e-2d0e-4c55-9b51-6c4f5d1a7e10",
+                "allowed_models": ["a"],
+                "requests_per_minute": 5,
+                "tokens_per_minute": 0
+            }
+        }))
+        .unwrap();
+        let scope = answer.key.unwrap();
+        assert_eq!(scope.allowed_models, ["a"]);
+        assert_eq!(scope.requests_per_minute, 5);
+        assert!(scope.key_id.is_some());
     }
 }

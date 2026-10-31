@@ -13,9 +13,10 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
+import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -26,7 +27,10 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from src.config import ManagementSettings
 from src.db.models import Base
+from src.db.session import dispose_engine, init_engine
+from src.main import _build_app
 
 pytest_plugins = ["vanllm_testing.fixtures"]
 
@@ -99,3 +103,44 @@ async def session(session_factory) -> AsyncIterator[AsyncSession]:
 
     async with session_factory() as sess:
         yield sess
+
+
+class _NullPublisher:
+    async def publish_policy_invalidation(self, tenant_id: str, *, version: int) -> None:
+        return None
+
+
+@pytest.fixture
+def make_settings() -> Callable[..., ManagementSettings]:
+    """Build service settings with test tokens; keyword arguments override."""
+
+    def build(**overrides) -> ManagementSettings:
+        values = {
+            "admin_token": "admin-secret",
+            "service_token": "service-secret",
+            "api_key_pepper": "pepper",
+            "tracing_enabled": False,
+        }
+        values.update(overrides)
+        return ManagementSettings(**values)
+
+    return build
+
+
+@pytest.fixture
+async def client(db_url, session_factory, make_settings) -> AsyncIterator[httpx.AsyncClient]:
+    """An HTTP client over the real app, backed by the test database.
+
+    The admin token is admin-secret and the service token service-secret.
+    """
+
+    settings = make_settings(database_url=db_url)
+    app = _build_app(settings)
+    app.state.settings = settings
+    app.state.event_publisher = _NullPublisher()
+    init_engine(db_url, pool_size=2, max_overflow=0)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as http:
+        yield http
+    await dispose_engine()
