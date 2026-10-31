@@ -44,7 +44,7 @@ async def query_audit(
     verdict: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> list[AuditEventResponse]:
     """Query the audit log with optional filters and pagination."""
 

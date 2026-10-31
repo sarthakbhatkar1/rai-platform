@@ -35,7 +35,7 @@ async def create_policy(
     request: Request,
     tenant_id: str,
     body: CreatePolicyRequest,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> PolicyVersionResponse:
     """Create a new immutable policy version and make it active."""
 
@@ -49,7 +49,7 @@ async def create_policy(
 async def get_active_policy(
     request: Request,
     tenant_id: str,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> TenantPolicy:
     """Return the active policy for a tenant."""
 
@@ -64,7 +64,7 @@ async def get_active_policy(
 async def list_policy_versions(
     request: Request,
     tenant_id: str,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> list[PolicyVersionResponse]:
     """Return the version history for a tenant policy."""
 
@@ -86,7 +86,7 @@ async def rollback_policy(
     request: Request,
     tenant_id: str,
     body: RollbackRequest,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> PolicyVersionResponse:
     """Roll back the active policy to an existing version."""
 

@@ -81,6 +81,7 @@ Each control lists the test that fails if it regresses.
 | API keys are 256-bit random (`van_` prefix), shown once, stored only as a peppered SHA-256 | `services/management/src/services/tenant_service.py` |
 | The tenant comes from the verified key; a different `tenant_id` in the body gets 403 | `test_body_tenant_cannot_differ_from_authenticated_tenant` |
 | Revoked keys and keys of suspended tenants fail verification | `test_suspended_tenant_keys_stop_verifying` |
+| A management write (suspending a tenant, revoking a key) is committed before the API reports success | `test_suspension_is_committed_when_the_response_arrives`, `test_every_route_commits_before_responding` |
 | Every management route requires the admin or the service token; a test fails if a new route forgets | `test_every_route_except_health_requires_a_role` |
 | Guardrail scans (gRPC and REST) require the service token | `test_scan_without_valid_token_is_rejected_and_not_audited`, `test_scan_routes_require_the_service_token` |
 | Services refuse to start without their tokens | `test_startup_refuses_to_run_without_*` |

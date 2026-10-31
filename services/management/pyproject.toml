@@ -6,7 +6,9 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "vanllm-commons",
-    "fastapi>=0.110",
+    # 0.121 added Depends(scope="function"), which management relies on to
+    # commit before responding (see src/db/session.py).
+    "fastapi>=0.121",
     "uvicorn[standard]>=0.29",
     "pydantic>=2.6,<3",
     "pydantic-settings>=2.2,<3",

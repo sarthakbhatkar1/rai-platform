@@ -44,6 +44,11 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src"]
 
+# The spaCy model in the models extra is a URL dependency. Without this,
+# hatchling refuses to build the package at all, whichever extras are asked for.
+[tool.hatch.metadata]
+allow-direct-references = true
+
 [tool.uv.sources]
 vanllm-commons = { path = "../../packages/vanllm-commons", editable = true }
 vanllm-testing = { path = "../../packages/vanllm-testing", editable = true }

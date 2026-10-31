@@ -31,7 +31,7 @@ def _to_response(row: GuardrailConfigRow) -> GuardrailConfigResponse:
 
 @router.get("/v1/guardrails", response_model=list[GuardrailConfigResponse], dependencies=ADMIN)
 async def list_guardrails(
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> list[GuardrailConfigResponse]:
     """List all registered guardrail configurations."""
 
@@ -49,7 +49,7 @@ async def list_guardrails(
 )
 async def create_guardrail(
     body: GuardrailConfigRequest,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> GuardrailConfigResponse:
     """Register a new guardrail configuration."""
 
@@ -71,7 +71,7 @@ async def create_guardrail(
 )
 async def get_guardrail(
     guardrail_id: str,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> GuardrailConfigResponse:
     """Fetch a single guardrail configuration by id."""
 

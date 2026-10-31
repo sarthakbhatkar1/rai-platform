@@ -33,7 +33,7 @@ def _service(request: Request, session: AsyncSession) -> TenantService:
 async def create_tenant(
     request: Request,
     body: CreateTenantRequest,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> TenantResponse:
     """Create a new tenant."""
 
@@ -52,7 +52,7 @@ async def create_tenant(
 async def get_tenant(
     request: Request,
     tenant_id: str,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> TenantResponse:
     """Fetch a tenant by id."""
 
@@ -70,7 +70,7 @@ async def update_tenant(
     request: Request,
     tenant_id: str,
     body: UpdateTenantRequest,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> TenantResponse:
     """Update a tenant status."""
 
@@ -94,7 +94,7 @@ async def update_tenant(
 async def create_api_key(
     request: Request,
     tenant_id: str,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> CreateApiKeyResponse:
     """Provision a new API key, returning the plaintext exactly once."""
 
@@ -107,7 +107,7 @@ async def revoke_api_key(
     request: Request,
     tenant_id: str,
     key_id: UUID,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> None:
     """Revoke an API key."""
 
@@ -118,7 +118,7 @@ async def revoke_api_key(
 async def verify_key(
     request: Request,
     body: VerifyKeyRequest,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> VerifyKeyResponse:
     """Verify a hashed API key for the gateway authentication middleware."""
 

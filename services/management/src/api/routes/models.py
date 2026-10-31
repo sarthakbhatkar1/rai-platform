@@ -34,7 +34,7 @@ def _to_response(row: ModelRegistryRow) -> ModelResponse:
 
 @router.get("/v1/models", response_model=list[ModelResponse], dependencies=ADMIN)
 async def list_models(
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> list[ModelResponse]:
     """List all registered models."""
 
@@ -47,7 +47,7 @@ async def list_models(
 @router.post("/v1/models", response_model=ModelResponse, status_code=201, dependencies=ADMIN)
 async def create_model(
     body: ModelRequest,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> ModelResponse:
     """Register a new model."""
 
@@ -66,7 +66,7 @@ async def create_model(
 @router.delete("/v1/models/{model_id}", status_code=204, dependencies=ADMIN)
 async def delete_model(
     model_id: UUID,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> None:
     """Delete a model by its primary key id."""
 

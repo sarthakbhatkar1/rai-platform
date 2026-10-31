@@ -62,6 +62,12 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
 async def get_session() -> AsyncIterator[AsyncSession]:
     """FastAPI dependency yielding a transactional session.
 
+    Always declare it as ``Depends(get_session, scope="function")``. With the
+    default scope FastAPI sends the response before running the code after
+    ``yield``, so a caller could be told a change succeeded (a tenant
+    suspended, a key revoked) before it was committed, or even if the commit
+    then failed. A test checks every route.
+
     Yields:
         An async session that commits on success and rolls back on error.
     """
