@@ -1761,3 +1761,70 @@ async fn with_a_budget_an_unpriced_model_is_refused() {
     assert_eq!(body["error"]["code"], "model_not_priced");
     assert!(stack.model_saw().is_empty());
 }
+
+// Stream windows ----------------------------------------------------------------
+
+/// The text of each event a streamed reply's first choice came in.
+fn pieces(streamed: &Streamed) -> Vec<String> {
+    streamed
+        .events
+        .iter()
+        .filter_map(|e| e["choices"][0]["delta"]["content"].as_str())
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn stream_windows_start_small_and_grow() {
+    let stack = Stack::start_with(
+        base_policy(),
+        TOKEN,
+        &[
+            ("GATEWAY_STREAM_FIRST_WINDOW_CHARS", "16"),
+            ("GATEWAY_STREAM_WINDOW_CHARS", "64"),
+        ],
+    )
+    .await;
+    let message = "word ".repeat(40);
+    let streamed = stack.stream(openai_body(user(message.trim_end()))).await;
+    let pieces = pieces(&streamed);
+    let sizes: Vec<usize> = pieces.iter().map(|p| p.chars().count()).collect();
+    assert!(sizes.len() >= 5, "{sizes:?}");
+    assert!(
+        sizes[0] <= 16 && sizes[1] <= 32 && sizes[2] <= 64,
+        "{sizes:?}"
+    );
+    assert!(
+        sizes[1] > 16 && sizes[2] > 32,
+        "windows should grow: {sizes:?}"
+    );
+    assert!(sizes.iter().all(|&s| s <= 64), "{sizes:?}");
+    assert_eq!(pieces.concat(), format!("echo: {}", message.trim_end()));
+}
+
+#[tokio::test]
+async fn a_long_word_at_the_first_window_is_scanned_whole() {
+    // Output PII only, so the SSN reaches the model and comes back. The reply
+    // starts "echo: " and then one long word holding the SSN, running past
+    // the 16 character first window: splitting it there would release
+    // "123-45-678" before the guardrail could see the whole number.
+    let stack = Stack::start_with(
+        policy_with(json!({"input_guardrails": []})),
+        TOKEN,
+        &[
+            ("GATEWAY_STREAM_FIRST_WINDOW_CHARS", "16"),
+            ("GATEWAY_STREAM_WINDOW_CHARS", "64"),
+        ],
+    )
+    .await;
+    let streamed = stack
+        .stream(openai_body(user(&format!(
+            "{SSN}-long-tail-without-spaces end"
+        ))))
+        .await;
+    let text = streamed.text(0);
+    assert!(streamed.done());
+    assert!(!text.contains("123-45"), "{text}");
+    assert_eq!(text, "echo: [REDACTED]-long-tail-without-spaces end");
+}

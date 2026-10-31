@@ -144,6 +144,8 @@ impl TurnRequest {
 #[derive(Clone, Copy, Debug)]
 pub struct StreamSettings {
     pub window_chars: usize,
+    /// At most `window_chars`.
+    pub first_window_chars: usize,
     pub context_chars: usize,
 }
 

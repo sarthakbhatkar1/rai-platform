@@ -1,9 +1,11 @@
 //! Streamed replies with windowed output scanning.
 //!
 //! The model's server sent events are parsed, and each choice's text is held
-//! back and released in windows. A window ends at a sentence or word
-//! boundary near [`StreamSettings::window_chars`], so a token such as an
-//! email address or an SSN is not split between two windows. Each window is
+//! back and released in windows. The first window is small
+//! ([`StreamSettings::first_window_chars`]), so the first text arrives soon,
+//! and each after it doubles, up to [`StreamSettings::window_chars`]. A
+//! window ends at a sentence or word boundary, so a token such as an email
+//! address or an SSN is not split between two windows. Each window is
 //! scanned together with the end of the text already released
 //! ([`StreamSettings::context_chars`]), so something spanning a boundary is
 //! still seen whole. Then the window is released (redacted where a guardrail
@@ -123,8 +125,14 @@ fn event_data(event: &[u8]) -> Option<String> {
 /// Where to cut the unreleased text for the next window, as a byte index, or
 /// None to wait for more. Cuts within the first `window` characters: after
 /// the last sentence end in their second half, else after the last
-/// whitespace there, else (one very long word) at `window`.
-fn cut_point(pending: &str, window: usize) -> Option<usize> {
+/// whitespace there.
+///
+/// Without a boundary there, a word runs past the window (an email address,
+/// a URL). Splitting it would release its first half before the guardrail
+/// sees it whole, so the cut moves to the whitespace after it, waiting for
+/// more text if need be, up to `max_window` characters; only a single word
+/// longer than that is cut, at `max_window`.
+fn cut_point(pending: &str, window: usize, max_window: usize) -> Option<usize> {
     let mut indices = pending.char_indices().map(|(i, _)| i);
     let end = match indices.nth(window) {
         Some(end) => end,
@@ -149,7 +157,19 @@ fn cut_point(pending: &str, window: usize) -> Option<usize> {
         }
         previous = c;
     }
-    Some(sentence.or(space).unwrap_or(end))
+    if let Some(cut) = sentence.or(space) {
+        return Some(cut);
+    }
+    let max_end = pending.char_indices().nth(max_window).map(|(i, _)| i);
+    let after = &pending[end..max_end.unwrap_or(pending.len())];
+    if let Some((i, c)) = after.char_indices().find(|(_, c)| c.is_whitespace()) {
+        return Some(end + i + c.len_utf8());
+    }
+    match max_end {
+        Some(max_end) => Some(max_end),
+        None if pending.chars().count() >= max_window => Some(pending.len()),
+        None => None,
+    }
 }
 
 /// The last `chars` characters of `text`.
@@ -316,11 +336,13 @@ enum Stop {
     Gone,
 }
 
-/// One choice's text: what is not released yet, and the end of what was.
+/// One choice's text: what is not released yet, the end of what was, and
+/// the size of its next window (0 before its first).
 #[derive(Default)]
 struct ChoiceText {
     pending: String,
     released_tail: String,
+    next_window: usize,
 }
 
 struct Relay {
@@ -478,17 +500,24 @@ impl Relay {
             let Some(choice) = self.choices.get_mut(&index) else {
                 return Ok(());
             };
+            let (first, full) = (self.settings.first_window_chars, self.settings.window_chars);
+            let size = if choice.next_window == 0 {
+                first
+            } else {
+                choice.next_window
+            };
             let cut = if all {
                 if choice.pending.is_empty() {
                     return Ok(());
                 }
                 choice.pending.len()
             } else {
-                match cut_point(&choice.pending, self.settings.window_chars) {
+                match cut_point(&choice.pending, size, full) {
                     Some(cut) => cut,
                     None => return Ok(()),
                 }
             };
+            choice.next_window = (size * 2).min(full);
             let window: String = choice.pending.drain(..cut).collect();
             let context = choice.released_tail.clone();
             let released = self.scan_window(&context, window).await?;
@@ -614,37 +643,55 @@ mod tests {
 
     #[test]
     fn windows_wait_until_full() {
-        assert_eq!(cut_point("short text", 20), None);
+        assert_eq!(cut_point("short text", 20, 20), None);
     }
 
     #[test]
     fn windows_end_at_a_sentence_then_a_space() {
         let text = "Hello there. Three four five six";
-        let cut = cut_point(text, 20).unwrap();
+        let cut = cut_point(text, 20, 20).unwrap();
         assert_eq!(&text[..cut], "Hello there. ");
         // A sentence end in the first half would make tiny windows; the last
         // space wins instead.
         let text = "One two. Three four five six";
-        let cut = cut_point(text, 20).unwrap();
+        let cut = cut_point(text, 20, 20).unwrap();
         assert_eq!(&text[..cut], "One two. Three four ");
         let text = "aaaa bbbb cccc ddddd eeee";
-        let cut = cut_point(text, 20).unwrap();
+        let cut = cut_point(text, 20, 20).unwrap();
         assert_eq!(&text[..cut], "aaaa bbbb cccc ");
     }
 
     #[test]
     fn a_token_is_not_split_between_windows() {
         let text = "My number is 123-45-6789 and more";
-        let cut = cut_point(text, 20).unwrap();
+        let cut = cut_point(text, 20, 20).unwrap();
         assert_eq!(&text[..cut], "My number is ");
+    }
+
+    #[test]
+    fn a_word_running_past_a_small_window_is_kept_whole() {
+        // No boundary in the window's second half: the address runs past it.
+        let text = "Mail a.very.long.name@example-company.com today";
+        let cut = cut_point(text, 24, 256).unwrap();
+        assert_eq!(&text[..cut], "Mail a.very.long.name@example-company.com ");
+        // Until the word ends, wait for more text rather than split it.
+        assert_eq!(cut_point("Mail a.very.long.name@exam", 24, 256), None);
+    }
+
+    #[test]
+    fn only_a_word_longer_than_the_largest_window_is_split() {
+        let text = "x".repeat(300);
+        assert_eq!(cut_point(&text, 24, 256), Some(256));
+        assert_eq!(cut_point(&"x".repeat(256), 24, 256), Some(256));
+        assert_eq!(cut_point(&"x".repeat(255), 24, 256), None);
     }
 
     #[test]
     fn a_long_word_is_cut_at_the_window() {
         let text = "x".repeat(30);
-        assert_eq!(cut_point(&text, 20), Some(20));
+        assert_eq!(cut_point(&text, 20, 20), Some(20));
         let text = "é".repeat(30);
-        assert_eq!(cut_point(&text, 20), Some(40));
+        assert_eq!(cut_point(&text, 20, 20), Some(40));
     }
 
     #[test]

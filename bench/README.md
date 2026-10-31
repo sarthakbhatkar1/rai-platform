@@ -126,9 +126,9 @@ Two costs are included on purpose, because users pay them today:
 - Every request verifies its API key with management (there is no key cache
   in the gateway yet; threat model G10).
 - With an output guardrail, a streamed reply is held until its first window
-  (about 256 characters) is scanned, so the time to the first token grows by
+  (about 64 characters) is scanned, so the time to the first token grows by
   the time the model takes to produce that much text
-  (`GATEWAY_STREAM_WINDOW_CHARS`; ADR 005, milestone 3).
+  (`GATEWAY_STREAM_FIRST_WINDOW_CHARS`; ADR 005, milestone 3).
 
 ## Publishing numbers
 

@@ -57,6 +57,9 @@ pub fn build_state(settings: &Settings) -> Result<(Arc<AppState>, redis::Client)
         llm_breaker: breaker("litellm"),
         stream: StreamSettings {
             window_chars: settings.stream_window_chars,
+            first_window_chars: settings
+                .stream_first_window_chars
+                .min(settings.stream_window_chars),
             context_chars: settings.stream_context_chars,
         },
         usage: UsageRecorder::start(

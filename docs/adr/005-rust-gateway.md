@@ -106,10 +106,16 @@ with the output scanned before it reaches the caller:
   streaming starts, and all three execution modes work as they do without
   streaming (in parallel mode the model starts streaming while the input is
   scanned, and nothing is released until the scan passes).
-- Each choice's text is held back and released in windows of about
-  `GATEWAY_STREAM_WINDOW_CHARS` characters (default 256). A window ends at a
-  sentence end, else a space, in its second half, so a token such as an email
-  address or an SSN is not split between windows.
+- Each choice's text is held back and released in windows. The first is
+  about `GATEWAY_STREAM_FIRST_WINDOW_CHARS` characters (default 64), so the
+  first text arrives after roughly 16 tokens rather than 64, and each window
+  after it doubles, up to `GATEWAY_STREAM_WINDOW_CHARS` (default 256). A
+  window ends at a sentence end, else a space, in its second half, so a token
+  such as an email address or an SSN is not split between windows. A word
+  that runs past a window's end (no boundary in its second half) is not cut:
+  the window extends to the space after it, up to the full window size.
+  Cutting it would release its first part before the guardrail saw it whole,
+  which with small windows is likely for addresses and URLs.
 - Each window is scanned together with the last `GATEWAY_STREAM_CONTEXT_CHARS`
   (default 128) characters already released, so a phrase spanning a window
   boundary is still seen whole. A redaction is applied to the window before
@@ -129,9 +135,13 @@ with the output scanned before it reaches the caller:
   (`GATEWAY_LITELLM_TIMEOUT_SECONDS`), so long generations are not cut off.
 
 The tradeoff, accepted: text already released cannot be recalled, so a
-problem found late in a reply stops it part way, and the caller waits for a
-window to fill before seeing the first text. A smaller window shows text
-sooner at the cost of more scans, each with less to go on.
+problem found late in a reply stops it part way, and the caller waits for the
+first window to fill before seeing any text. A smaller window shows text
+sooner at the cost of more scans, each with less to go on, which is why only
+the first windows are small; the context each window is scanned with makes up
+for their size. With the benchmark's mock model, the first window falling
+from 256 to 64 characters cut the time to the first token behind an output
+guardrail by about three quarters.
 
 ### Milestone 4: scoped keys
 
