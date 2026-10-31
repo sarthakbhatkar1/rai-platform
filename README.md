@@ -195,7 +195,8 @@ completion; a REDACT returns the completion with sensitive spans masked.
 
 ```
 vanllm/
-  services/        gateway, guardrail, litellm, management
+  services/        gateway, guardrail, litellm, management, and gateway-rs
+                   (the Rust gateway replacing gateway, see docs/adr/005)
   packages/        vanllm-commons, vanllm-testing
   proto/           gRPC contract for the gateway to guardrail hot path
   infra/           docker-compose, Helm charts, terraform

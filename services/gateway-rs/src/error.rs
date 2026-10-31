@@ -1,0 +1,160 @@
+//! Domain errors and their HTTP translation.
+//!
+//! Every error carries the same stable code as its Python counterpart, and
+//! [`IntoResponse`] maps each to the status code and headers the Python
+//! gateway's error middleware uses. The body is always
+//! `{"error": code, "message": text}`.
+
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde_json::json;
+
+#[derive(Debug, thiserror::Error)]
+pub enum GatewayError {
+    /// The tenant exceeded a rate limit.
+    #[error("{message}")]
+    RateLimited {
+        message: String,
+        retry_after_seconds: u64,
+    },
+    /// A dependency could not be reached or answered with an error.
+    #[error("{message}")]
+    UpstreamUnavailable {
+        target: &'static str,
+        message: String,
+        retry_after_seconds: u64,
+    },
+    /// A circuit breaker is short circuiting calls to a dependency.
+    #[error("circuit open for {target}")]
+    CircuitOpen { target: &'static str },
+    /// The caller is authenticated but not allowed to do this.
+    #[error("{message}")]
+    Forbidden { code: &'static str, message: String },
+    /// The tenant has no active policy.
+    #[error("{message}")]
+    PolicyNotFound { message: String },
+    /// The guardrail service failed for a reason other than being unreachable.
+    /// The guardrail gate turns this into the tenant fail mode.
+    #[error("{message}")]
+    Guardrail { code: &'static str, message: String },
+    /// The request body is not valid.
+    #[error("{message}")]
+    InvalidRequest { message: String },
+    /// Anything else. Logged, and returned as a 500.
+    #[error("{message}")]
+    Internal { code: &'static str, message: String },
+}
+
+impl GatewayError {
+    /// The stable machine readable code, matching vanllm_commons.errors.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::RateLimited { .. } => "rate_limited",
+            Self::UpstreamUnavailable { .. } => "upstream_unavailable",
+            Self::CircuitOpen { .. } => "circuit_open",
+            Self::Forbidden { code, .. }
+            | Self::Guardrail { code, .. }
+            | Self::Internal { code, .. } => code,
+            Self::PolicyNotFound { .. } => "policy_not_found",
+            Self::InvalidRequest { .. } => "invalid_request",
+        }
+    }
+
+    pub fn upstream(target: &'static str, message: impl Into<String>) -> Self {
+        Self::UpstreamUnavailable {
+            target,
+            message: message.into(),
+            retry_after_seconds: 1,
+        }
+    }
+
+    fn status_and_retry_after(&self) -> (StatusCode, Option<u64>) {
+        match self {
+            Self::RateLimited {
+                retry_after_seconds,
+                ..
+            } => (StatusCode::TOO_MANY_REQUESTS, Some(*retry_after_seconds)),
+            Self::UpstreamUnavailable {
+                retry_after_seconds,
+                ..
+            } => (StatusCode::SERVICE_UNAVAILABLE, Some(*retry_after_seconds)),
+            Self::CircuitOpen { .. } => (StatusCode::SERVICE_UNAVAILABLE, Some(5)),
+            Self::Forbidden { .. } => (StatusCode::FORBIDDEN, None),
+            Self::PolicyNotFound { .. } => (StatusCode::NOT_FOUND, None),
+            Self::InvalidRequest { .. } => (StatusCode::UNPROCESSABLE_ENTITY, None),
+            Self::Guardrail { .. } | Self::Internal { .. } => {
+                (StatusCode::INTERNAL_SERVER_ERROR, None)
+            }
+        }
+    }
+}
+
+/// A JSON error body with a status code, used for errors raised outside the
+/// domain layer (authentication) as well as by [`GatewayError`].
+pub fn error_response(status: StatusCode, code: &str, message: &str) -> Response {
+    (
+        status,
+        axum::Json(json!({ "error": code, "message": message })),
+    )
+        .into_response()
+}
+
+impl IntoResponse for GatewayError {
+    fn into_response(self) -> Response {
+        let (status, retry_after) = self.status_and_retry_after();
+        if status == StatusCode::INTERNAL_SERVER_ERROR {
+            tracing::error!(code = self.code(), message = %self, "unhandled_gateway_error");
+        }
+        let mut response = error_response(status, self.code(), &self.to_string());
+        if let Some(seconds) = retry_after {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+        }
+        response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parts(err: GatewayError) -> (StatusCode, Option<String>) {
+        let response = err.into_response();
+        let retry = response
+            .headers()
+            .get(header::RETRY_AFTER)
+            .map(|v| v.to_str().unwrap().to_owned());
+        (response.status(), retry)
+    }
+
+    #[test]
+    fn statuses_and_retry_after_match_the_python_gateway() {
+        let limited = GatewayError::RateLimited {
+            message: "x".into(),
+            retry_after_seconds: 60,
+        };
+        assert_eq!(
+            parts(limited),
+            (StatusCode::TOO_MANY_REQUESTS, Some("60".into()))
+        );
+        let upstream = GatewayError::UpstreamUnavailable {
+            target: "litellm",
+            message: "x".into(),
+            retry_after_seconds: 2,
+        };
+        assert_eq!(
+            parts(upstream),
+            (StatusCode::SERVICE_UNAVAILABLE, Some("2".into()))
+        );
+        let open = GatewayError::CircuitOpen { target: "litellm" };
+        assert_eq!(
+            parts(open),
+            (StatusCode::SERVICE_UNAVAILABLE, Some("5".into()))
+        );
+        let missing = GatewayError::PolicyNotFound {
+            message: "x".into(),
+        };
+        assert_eq!(parts(missing), (StatusCode::NOT_FOUND, None));
+    }
+}

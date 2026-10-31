@@ -1,0 +1,151 @@
+# ADR 005: Rewrite the gateway data plane in Rust
+
+## Status
+
+Accepted
+
+## Context
+
+The gateway is the only service on the request path of every model call. It
+authenticates the caller, resolves the tenant policy, enforces rate limits,
+runs guardrail scans over gRPC, calls the model, and assembles the response.
+Its own overhead is added to every request, and it is the component that must
+keep working when everything around it is slow or failing.
+
+The Python gateway (`services/gateway`) is correct and tested, but it carries
+the costs of a Python data plane: a single event loop per process, garbage
+collection pauses, and a memory footprint that makes many small replicas
+expensive. Phase 1 adds streaming with windowed output scanning, routing,
+retries, fallbacks, and cost tracking, all of which run per request or per
+chunk. Those are the features where predictable latency matters most.
+
+The guardrail and management services stay in Python. Guardrails need the
+Python ML ecosystem, and management is low traffic CRUD.
+
+## Decision
+
+Rewrite the gateway in Rust, in `services/gateway-rs`, and run it alongside the
+Python gateway until it has proven itself. Then remove the Python gateway.
+
+### Milestone 1: parity
+
+The Rust gateway is a drop in replacement for the Python one. Nothing else in
+the system changes, and nothing outside it can tell which one is running:
+
+- **Same contract.** Routes (`/v1/chat`, `/v1/complete`, `/health/live`,
+  `/health/ready`, `/metrics`), headers (`x-vanllm-key`, `x-vanllm-tenant`),
+  request and response bodies, status codes, and error codes
+  (`{"error": code, "message": text}`).
+- **Same configuration.** The same `GATEWAY_*` environment variables with the
+  same defaults, so Compose and Helm only swap the image.
+- **Same behaviour.** Every rule the Python gateway enforces, including the
+  ones that came from bug fixes: the body tenant must match the verified
+  tenant; every message is scanned, not only the last; input redactions apply
+  to every message before the model sees it; an unset verdict decodes as BLOCK;
+  a scan response missing results for some messages is an error; every
+  guardrail failure follows the tenant fail mode; the LLM call is cancelled
+  when the input is blocked; a conditional stage that runs the LLM applies
+  earlier stages' redactions.
+- **Same shared state.** The same Redis keys and Lua script for rate limits,
+  the same pub/sub channels for policy invalidation, and the same management
+  and guardrail calls.
+- **Same metrics.** The same metric names and labels, so the Grafana
+  dashboards and future alert rules work unchanged.
+
+The yardstick is `scripts/smoke_test.py`, unchanged: it must pass against the
+Rust gateway exactly as it does against the Python one. CI runs the smoke test
+against both.
+
+Known differences, accepted for milestone 1:
+
+- Request validation errors return 422 with `{"error": "invalid_request",
+  "message": ...}` instead of FastAPI's `{"detail": [...]}` list.
+- No `/docs` or `/openapi.json`. The contract lives in `docs/api/gateway.yaml`.
+- No OpenTelemetry tracing yet. It follows soon after parity, using the same
+  span names.
+- Request bodies over 2 MB are rejected with 413. The Python gateway accepts
+  any size (threat model G12); 2 MB of text is far beyond any model's context.
+
+### Milestone 2: OpenAI compatible endpoint
+
+`POST /v1/chat/completions` with `Authorization: Bearer van_...`, so the OpenAI
+SDKs work by changing only the base URL:
+
+- The tenant comes from the API key alone. Management gains an endpoint that
+  resolves a key hash to its tenant (the hash is already indexed, and keys are
+  256 bit random, so a hash identifies one key).
+- The request and response bodies are standard OpenAI. Guardrail results go in
+  `x-vanllm-*` response headers. A blocked request returns an OpenAI shaped
+  error, so SDKs raise their usual exception.
+- The smoke test gains checks that use the official OpenAI Python SDK.
+
+### Later milestones
+
+In rough order: streaming with windowed output scanning, scoped keys with
+budgets, routing with retries and fallbacks, usage and cost tracking from real
+token counts, an in-gateway key cache (threat model G10), request size limits
+(G12), and TLS between services (G2).
+
+### Libraries
+
+| Need | Crate | Why |
+|---|---|---|
+| Async runtime | tokio | The standard; everything below is built on it |
+| HTTP server | axum | Thin layer over hyper and tower; middleware is plain tower layers |
+| HTTP client | reqwest | Connection pooling, timeouts, JSON |
+| gRPC client | tonic, prost | The standard Rust gRPC stack |
+| Proto compiling | tonic-prost-build with protox | protox is a protobuf compiler written in Rust, so builds need no `protoc` binary |
+| Redis | redis (tokio, connection manager, pub/sub) | Lua scripts via `Script`, which uses EVALSHA and falls back to EVAL |
+| Metrics | prometheus | Same text format and names as the Python services |
+| Logs | tracing, tracing-subscriber (JSON) | Structured logs, ready for OpenTelemetry |
+| Errors | thiserror | Typed domain errors mapped to status codes in one place |
+
+The gateway compiles from the repo's `proto/guardrail.proto`, which stays the
+single source of truth.
+
+HTTPS to upstreams uses rustls with the ring crypto provider. ring compiles a
+little C, so building needs a C compiler: Linux images have one, and on
+Windows the GNU toolchain needs MinGW (see `services/gateway-rs/README.md`).
+Calls between VanLLM services stay plain HTTP and gRPC until mutual TLS
+(threat model G2).
+
+### How the Python design maps to Rust
+
+| Python | Rust |
+|---|---|
+| `asyncio.create_task` for the parallel LLM call | `tokio::spawn`, keeping the `JoinHandle` |
+| `task.cancel()` when the input is blocked | `JoinHandle::abort()`, which drops the in-flight HTTP request |
+| Per tenant `asyncio.Lock` for policy refetches | Per tenant `tokio::sync::Mutex` (single flight) |
+| Circuit breaker guarded by an `asyncio.Lock` | `std::sync::Mutex`, never held across an `.await` |
+| Domain exceptions translated by middleware | A `GatewayError` enum implementing `IntoResponse` |
+| pydantic settings | A config struct read from `GATEWAY_*` variables at startup, failing fast |
+
+## Rollout
+
+1. The Rust gateway ships as its own image, `vanllm-gateway-rs`, built only on
+   version tags or by hand, like the others.
+2. Compose and Helm can run either gateway. The Python gateway stays the
+   default.
+3. When the Rust gateway passes the smoke test in CI and has run a soak test at
+   least as well as the Python one, it becomes the default.
+4. The Python gateway is then deleted rather than maintained in parallel.
+
+## Consequences
+
+Positive:
+
+- Lower and steadier per request overhead, and a much smaller memory footprint
+  per replica.
+- The type system enforces things that are conventions in Python, such as
+  every error having a status code and every verdict being handled.
+- Streaming and per chunk scanning, the hardest Phase 1 features, are built on
+  a runtime suited to them.
+
+Negative:
+
+- Two gateways exist until the switch. Any behaviour change during that time
+  must be made in both, and the smoke test is what keeps them in step.
+- Contributors need Rust as well as Python.
+- The policy schema is defined twice: in pydantic and in Rust serde types. The
+  Rust types reject unknown fields, so a field added in Python without the Rust
+  side fails loudly in the smoke test instead of being silently ignored.

@@ -14,3 +14,4 @@ infra/terraform
 **/tests/load
 .env
 *.md
+**/target

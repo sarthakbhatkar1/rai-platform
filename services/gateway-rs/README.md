@@ -1,0 +1,64 @@
+# VanLLM gateway (Rust)
+
+The gateway data plane rewritten in Rust. It is a drop-in replacement for the
+Python gateway in `services/gateway`: same routes, headers, bodies, error codes,
+`GATEWAY_*` settings, Redis keys, and metrics. The design and rollout plan are
+in [ADR 005](../../docs/adr/005-rust-gateway.md).
+
+The yardstick for parity is `scripts/smoke_test.py`, unchanged. CI runs it
+against both gateways.
+
+## Layout
+
+| Path | What it does |
+|---|---|
+| `src/api.rs` | Routes, API key authentication, health probes |
+| `src/orchestrator.rs` | Guardrail gate, model call, the three execution modes, response assembly |
+| `src/clients/` | Guardrail (gRPC), management (HTTP), and model (HTTP) clients |
+| `src/policy_cache.rs` | Tenant policies with Redis pub/sub invalidation and a TTL |
+| `src/rate_limiter.rs` | Per tenant RPM and TPM limits (Redis Lua, shared with the Python gateway) |
+| `src/circuit_breaker.rs` | One breaker per dependency |
+| `src/config.rs` | `GATEWAY_*` settings |
+| `build.rs` | Generates the gRPC client from `proto/guardrail.proto` |
+| `tests/gateway.rs` | End to end tests against fake guardrail, management, and model servers |
+
+## Build and test
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+`rust-toolchain.toml` pins the Rust version; rustup installs it on first use.
+The gRPC code is generated with protox, so no `protoc` is needed.
+
+### Windows
+
+Use the GNU toolchain (`x86_64-pc-windows-gnu`) with MinGW on the `PATH`.
+Building needs MinGW's `gcc`, `as`, and `dlltool` (for `windows-sys` and
+`ring`); the pieces bundled with Rust are not enough. Any MinGW-w64 build with
+the MSVCRT runtime works, for example WinLibs. The MSVC toolchain works too, if
+Visual Studio Build Tools are installed.
+
+## Run
+
+The gateway reads the same environment variables as the Python gateway. The
+two service tokens are required:
+
+```sh
+GATEWAY_GUARDRAIL_SERVICE_TOKEN=... GATEWAY_MANAGEMENT_SERVICE_TOKEN=... cargo run
+```
+
+`vanllm-gateway healthcheck` exits 0 when a gateway on `GATEWAY_HTTP_PORT` is
+ready. The container image runs it as its health check, because it has no
+shell or curl.
+
+To run the Docker Compose stack with this gateway, add the override file:
+
+```sh
+docker compose -f infra/docker/docker-compose.yml \
+  -f infra/docker/docker-compose.rust.yml up --build --wait gateway
+```
+
+With Helm, set `gateway.image.repository=vanllm-gateway-rs`.

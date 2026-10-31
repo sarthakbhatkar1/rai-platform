@@ -1,0 +1,40 @@
+[package]
+name = "vanllm-gateway"
+version = "0.1.0"
+edition = "2024"
+description = "VanLLM gateway data plane, in Rust (see docs/adr/005-rust-gateway.md)."
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+axum = "0.8.9"
+futures = "0.3.34"
+hex = "0.4.3"
+prometheus = "0.14.0"
+prost = "0.14.4"
+redis = { version = "1.8.1", features = ["tokio-comp", "connection-manager", "script", "aio"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "http2", "rustls-no-provider"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "net"] }
+tonic = { version = "0.14.9", default-features = false, features = ["transport", "codegen"] }
+tonic-prost = "0.14.9"
+tower-http = { version = "0.7.1", features = ["timeout"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["json", "env-filter"] }
+uuid = { version = "1.29.0", features = ["v4", "serde"] }
+
+[build-dependencies]
+protox = "0.10.0"
+tonic-prost-build = "0.14.9"
+
+[dev-dependencies]
+# The router feature lets tests serve a fake guardrail over real gRPC.
+tonic = { version = "0.14.9", default-features = false, features = ["transport", "codegen", "router"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
