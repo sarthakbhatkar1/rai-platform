@@ -95,7 +95,10 @@ class TenantPolicy(BaseModel):
         ..., description="Monotonic policy version, never reused."
     )
     execution_mode: ExecutionMode = Field(
-        default=ExecutionMode.PARALLEL, description="Orchestration mode for the gateway."
+        # Sequential is the only mode in which every guardrail, including
+        # redaction, completes before the model sees the input.
+        default=ExecutionMode.SEQUENTIAL,
+        description="Orchestration mode for the gateway.",
     )
     input_guardrails: list[GuardrailConfig] = Field(
         default_factory=list, description="Guardrails applied to user input."
@@ -158,3 +161,56 @@ class TenantPolicy(BaseModel):
 
         disabled = {g.guardrail_id for g in self.input_guardrails if not g.enabled}
         return [gid for gid in stage.guardrail_ids if gid not in disabled]
+
+
+# Guardrail ids whose scanner can return REDACT. Keep in sync with the
+# guardrail service registry; a guardrail test checks that every PII scanner
+# is listed here.
+REDACTING_GUARDRAILS = frozenset({"pii-v1"})
+
+
+def policy_problems(policy: TenantPolicy) -> list[str]:
+    """Return reasons a policy would not do what it appears to promise.
+
+    These are combinations the schema accepts but that silently weaken
+    protection, so the management service rejects them when a policy is
+    written or rolled back to.
+
+    Args:
+        policy: The policy to check.
+
+    Returns:
+        Human readable problems; empty when the policy is sound.
+    """
+
+    problems: list[str] = []
+    redacting = [gid for gid in policy.enabled_input_ids() if gid in REDACTING_GUARDRAILS]
+
+    if policy.execution_mode is ExecutionMode.PARALLEL:
+        problems.extend(
+            f"{gid} cannot redact input in parallel mode: the model receives the "
+            "input before the scan finishes. Use sequential or conditional mode."
+            for gid in redacting
+        )
+
+    if policy.execution_mode is ExecutionMode.CONDITIONAL and policy.stages:
+        staged = {gid for stage in policy.stages for gid in stage.guardrail_ids}
+        problems.extend(
+            f"{gid} is an enabled input guardrail but is in no stage, so it never "
+            "runs in conditional mode. Add it to a stage."
+            for gid in policy.enabled_input_ids()
+            if gid not in staged
+        )
+        first_llm_stage = next(
+            (i for i, stage in enumerate(policy.stages) if stage.run_llm), None
+        )
+        if first_llm_stage is not None:
+            for stage in policy.stages[first_llm_stage:]:
+                problems.extend(
+                    f"{gid} in stage {stage.name!r} cannot redact input: the model "
+                    f"call starts in stage {policy.stages[first_llm_stage].name!r}, "
+                    "before it runs. Move it to an earlier stage without run_llm."
+                    for gid in stage.guardrail_ids
+                    if gid in redacting
+                )
+    return problems

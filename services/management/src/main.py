@@ -32,6 +32,7 @@ from src.config import ManagementSettings, get_settings
 from src.db.session import dispose_engine, get_session_factory, init_engine
 from src.services.audit_writer import AuditWriter
 from src.services.event_publisher import EventPublisher
+from src.services.policy_service import PolicyInvalidError
 from src.services.tenant_service import TenantNotFoundError
 
 
@@ -135,6 +136,13 @@ def _register_error_handlers(app: FastAPI) -> None:
     async def _tenant_not_found(_req: Request, exc: TenantNotFoundError) -> JSONResponse:
         return JSONResponse(
             status_code=404, content={"error": exc.code, "message": exc.message}
+        )
+
+    @app.exception_handler(PolicyInvalidError)
+    async def _policy_invalid(_req: Request, exc: PolicyInvalidError) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={"error": exc.code, "message": exc.message, "problems": exc.problems},
         )
 
     @app.exception_handler(VanLLMError)

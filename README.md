@@ -182,6 +182,12 @@ the gateway invalidates its cache within milliseconds.
   in a stage without run_llm. If no stage runs the LLM, it is called after the
   last stage with the redacted input.
 
+The management API rejects (HTTP 422) a policy that could not keep its own
+promise: a redacting guardrail such as pii-v1 in parallel mode or in or after a
+run_llm stage, or a conditional policy with an enabled input guardrail that is
+in no stage (it would never run). If execution_mode is omitted it defaults to
+sequential.
+
 In every mode the output is scanned before it is returned. A BLOCK withholds the
 completion; a REDACT returns the completion with sensitive spans masked.
 

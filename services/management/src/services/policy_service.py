@@ -11,14 +11,30 @@ from __future__ import annotations
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vanllm_commons.errors import PolicyNotFoundError
+from vanllm_commons.errors import PolicyNotFoundError, VanLLMError
 from vanllm_commons.logging import get_logger
-from vanllm_commons.schemas.policy import TenantPolicy
+from vanllm_commons.schemas.policy import TenantPolicy, policy_problems
 
 from src.db.models import PolicyVersion
 from src.services.event_publisher import EventPublisher
 
 _log = get_logger(__name__)
+
+
+class PolicyInvalidError(VanLLMError):
+    """Raised when a policy would silently weaken the protection it describes."""
+
+    code = "policy_invalid"
+
+    def __init__(self, problems: list[str]) -> None:
+        """Initialize with every problem found.
+
+        Args:
+            problems: Human readable problems, as returned by policy_problems.
+        """
+
+        super().__init__("; ".join(problems))
+        self.problems = problems
 
 
 class PolicyService:
@@ -47,8 +63,12 @@ class PolicyService:
 
         Returns:
             The newly created, active policy version row.
+
+        Raises:
+            PolicyInvalidError: If the policy would weaken its own protection.
         """
 
+        _ensure_sound(config)
         next_version = await self._next_version(tenant_id)
         stored = config.model_copy(update={"tenant_id": tenant_id, "version": next_version})
 
@@ -129,6 +149,8 @@ class PolicyService:
             raise PolicyNotFoundError(
                 f"version {target_version} not found for tenant {tenant_id}"
             )
+        # Versions written before validation existed may be unsound.
+        _ensure_sound(TenantPolicy.model_validate(target.config_json))
 
         await self._deactivate_all(tenant_id)
         target.is_active = True
@@ -169,3 +191,11 @@ class PolicyService:
             .where(PolicyVersion.tenant_id == tenant_id)
             .values(is_active=False)
         )
+
+
+def _ensure_sound(policy: TenantPolicy) -> None:
+    """Raise PolicyInvalidError if the policy has any problem."""
+
+    problems = policy_problems(policy)
+    if problems:
+        raise PolicyInvalidError(problems)

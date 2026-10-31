@@ -297,3 +297,39 @@ async def test_each_redacted_message_reaches_the_model_redacted(mode: ExecutionM
     sent = [m["content"] for m in llm.calls[0]["messages"]]
     assert sent == ["You are helpful.", "earlier [REDACTED]", "earlier answer", "hi"]
     assert turn.messages[1]["content"] == "earlier question"  # caller's data untouched
+
+
+async def test_model_started_in_a_later_stage_gets_earlier_redactions() -> None:
+    """Regression: a run_llm stage started the model call with the raw input,
+    ignoring what earlier stages had redacted. This is the layout the README
+    recommends: PII in a stage before the model call.
+    """
+
+    client = MockGuardrailClient(
+        content_verdicts={"my ssn 536-22-1784": Verdict.REDACT},
+        content_redactions={"my ssn 536-22-1784": "my ssn [REDACTED]"},
+    )
+    gate = GuardrailGate(client, _breaker(), fail_mode=FailMode.FAIL_CLOSED)
+    llm = MockLiteLLMClient()
+    policy = TenantPolicyFactory.build(
+        execution_mode=ExecutionMode.CONDITIONAL,
+        stages=[
+            ExecutionStage(name="pii", guardrail_ids=["pii-v1"]),
+            ExecutionStage(
+                name="jailbreak_and_llm",
+                guardrail_ids=["jailbreak-protectai-v2"],
+                run_llm=True,
+            ),
+        ],
+    )
+    turn = TurnRequest(
+        tenant_id="t1",
+        conversation_id=uuid4(),
+        turn_id=uuid4(),
+        messages=[{"role": "user", "content": "my ssn 536-22-1784"}],
+        model="m",
+    )
+    await build_orchestrator(ExecutionMode.CONDITIONAL, gate, LLMInvoker(llm, _breaker())).execute(
+        turn, policy
+    )
+    assert llm.calls[0]["messages"][0]["content"] == "my ssn [REDACTED]"

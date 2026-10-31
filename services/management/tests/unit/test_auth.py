@@ -129,3 +129,18 @@ async def test_startup_refuses_to_run_without_tokens() -> None:
     with pytest.raises(RuntimeError, match="MANAGEMENT_ADMIN_TOKEN"):
         async with app.router.lifespan_context(app):
             pass
+
+
+async def test_unsound_policy_is_rejected_with_its_problems(client) -> None:
+    await client.post("/v1/tenants", json={"tenant_id": "t1", "name": "T1"}, headers=_ADMIN)
+    policy = {
+        "tenant_id": "t1",
+        "version": 1,
+        "execution_mode": "parallel",
+        "input_guardrails": [{"guardrail_id": "pii-v1", "direction": ["input"]}],
+    }
+    response = await client.post("/v1/tenants/t1/policy", json={"policy": policy}, headers=_ADMIN)
+    assert response.status_code == 422
+    body = response.json()
+    assert body["error"] == "policy_invalid"
+    assert any("parallel" in problem for problem in body["problems"])

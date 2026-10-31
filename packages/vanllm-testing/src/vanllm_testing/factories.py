@@ -40,7 +40,7 @@ class TenantPolicyFactory:
         defaults: dict[str, Any] = {
             "tenant_id": "tenant-test",
             "version": 1,
-            "execution_mode": ExecutionMode.PARALLEL,
+            "execution_mode": ExecutionMode.SEQUENTIAL,
             "input_guardrails": [
                 GuardrailConfig(guardrail_id="pii-v1", enabled=True, direction=["input"]),
                 GuardrailConfig(

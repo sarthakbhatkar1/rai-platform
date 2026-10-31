@@ -12,6 +12,7 @@ from uuid import uuid4
 import pytest
 
 from vanllm_commons.errors import GuardrailError
+from vanllm_commons.schemas.policy import REDACTING_GUARDRAILS
 from vanllm_commons.schemas.scan import Verdict
 
 from src.cache.result_cache import ResultCache
@@ -140,3 +141,19 @@ def test_model_without_the_unsafe_label_refuses_to_load() -> None:
     scanner = _scanner_with_window(510)
     with pytest.raises(GuardrailError, match="refusing to guess"):
         scanner._resolve_unsafe_index({0: "LABEL_0", 1: "LABEL_1"})
+
+
+def test_redacting_guardrails_list_matches_the_registry() -> None:
+    """Policy validation (vanllm_commons) must know every scanner that redacts.
+
+    A redacting scanner missing from REDACTING_GUARDRAILS would let a policy
+    send its input to the model unredacted without being rejected.
+    """
+
+    settings = _settings()
+    redacting = {
+        gid
+        for gid, factory in SCANNER_FACTORIES.items()
+        if factory(guardrail_id=gid, settings=settings).scanner_type == "pii"
+    }
+    assert redacting == set(REDACTING_GUARDRAILS)

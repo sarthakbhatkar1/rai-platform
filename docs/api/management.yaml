@@ -129,6 +129,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PolicyVersion"
+        "422":
+          $ref: "#/components/responses/PolicyInvalid"
     get:
       summary: Get the active policy
       operationId: getActivePolicy
@@ -180,6 +182,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PolicyVersion"
+        "422":
+          $ref: "#/components/responses/PolicyInvalid"
   /v1/guardrails:
     get:
       summary: List guardrail configurations
@@ -316,6 +320,27 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
+  responses:
+    PolicyInvalid:
+      description: >
+        The policy could not keep its own promise, for example a redacting
+        guardrail in parallel mode, or an enabled guardrail that runs in no
+        conditional stage. Nothing is stored.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, message, problems]
+            properties:
+              error:
+                type: string
+                enum: [policy_invalid]
+              message:
+                type: string
+              problems:
+                type: array
+                items:
+                  type: string
   parameters:
     TenantId:
       name: tenant_id

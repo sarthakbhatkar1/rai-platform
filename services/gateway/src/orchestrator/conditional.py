@@ -70,7 +70,13 @@ class ConditionalOrchestrator:
             )
             llm_task: asyncio.Task[dict] | None = None
             if stage.run_llm and completion is None:
-                llm_task = asyncio.create_task(self._invoker.invoke(request))
+                # Apply what earlier stages redacted; this stage's own scans run
+                # concurrently, so their redactions cannot be applied (policy
+                # validation rejects redacting guardrails in such stages).
+                earlier = self._combine(accumulated).message_redactions
+                llm_task = asyncio.create_task(
+                    self._invoker.invoke(request, redactions=earlier)
+                )
 
             try:
                 outcome = await scan_task
