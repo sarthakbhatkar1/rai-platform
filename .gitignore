@@ -27,3 +27,6 @@ infra/helm/**/Chart.lock
 
 # OS
 .DS_Store
+
+# Rust build output
+**/target/

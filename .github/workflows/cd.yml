@@ -20,7 +20,7 @@ jobs:
       matrix:
         # LiteLLM is not built here: the Helm chart runs the upstream image with
         # its config mounted from a ConfigMap.
-        service: [gateway, guardrail, management]
+        service: [gateway, gateway-rs, guardrail, management]
     steps:
       - uses: actions/checkout@v4
 

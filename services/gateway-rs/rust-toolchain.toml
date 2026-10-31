@@ -1,0 +1,6 @@
+# Pinned so a new Rust release (and its new lints) cannot turn CI red without a
+# code change. Bump deliberately, together with the Dockerfile's builder image.
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

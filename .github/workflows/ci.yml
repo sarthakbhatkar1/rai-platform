@@ -17,6 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       gateway: ${{ steps.filter.outputs.gateway }}
+      gateway-rs: ${{ steps.filter.outputs.gateway-rs }}
       guardrail: ${{ steps.filter.outputs.guardrail }}
       management: ${{ steps.filter.outputs.management }}
       litellm: ${{ steps.filter.outputs.litellm }}
@@ -35,6 +36,10 @@ jobs:
               - 'packages/**'
               - 'proto/**'
               - 'pyproject.toml'
+              - '.github/workflows/ci.yml'
+            gateway-rs:
+              - 'services/gateway-rs/**'
+              - 'proto/**'
               - '.github/workflows/ci.yml'
             guardrail:
               - 'services/guardrail/**'
@@ -116,13 +121,36 @@ jobs:
             --config-file ../../pyproject.toml
           uv run pytest -q
 
+  # The Rust gateway (docs/adr/005-rust-gateway.md). The toolchain version
+  # comes from services/gateway-rs/rust-toolchain.toml.
+  rust:
+    needs: changes
+    if: needs.changes.outputs.gateway-rs == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/gateway-rs
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: services/gateway-rs
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Lint with clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --locked
+
   build:
     needs: changes
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        service: [gateway, guardrail, management, litellm]
+        service: [gateway, gateway-rs, guardrail, management, litellm]
     steps:
       - uses: actions/checkout@v4
       - name: Build image
@@ -132,12 +160,20 @@ jobs:
 
   # Runs the real docker compose stack (images, migrations, Redis, Postgres,
   # gRPC between services) and drives it end to end with scripts/smoke_test.py.
-  # A mock model replaces LiteLLM, so no provider keys are needed.
+  # A mock model replaces LiteLLM, so no provider keys are needed. It runs once
+  # with each gateway: the unchanged smoke test is what keeps the Rust gateway
+  # in step with the Python one (ADR 005).
   smoke:
     needs: [lint, test]
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        gateway: [python, rust]
     env:
-      COMPOSE: docker compose -f infra/docker/docker-compose.yml -f infra/docker/docker-compose.smoke.yml
+      COMPOSE: >-
+        docker compose -f infra/docker/docker-compose.yml -f infra/docker/docker-compose.smoke.yml
+        ${{ matrix.gateway == 'rust' && '-f infra/docker/docker-compose.rust.yml' || '' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install uv
