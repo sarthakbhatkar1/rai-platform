@@ -3,7 +3,7 @@
 **Scope:** the Python services on `master` at the end of Phase 0 (gateway,
 guardrail, management, and the LiteLLM proxy), deployed with the Docker Compose
 file or the Helm charts in this repository.
-**Last reviewed:** 2026-10-31.
+**Last reviewed:** 2026-10-31 (updated after Track A of Phase 1).
 **Review it again** whenever a trust boundary, an API, or the deployment
 topology changes, and before every release.
 
@@ -106,13 +106,15 @@ Each control lists the test that fails if it regresses.
 | Policies are immutable versions; exactly one is active per tenant, enforced by a database index | `test_database_allows_only_one_active_policy_per_tenant` |
 | A change is committed before caches are told to refresh | `test_subscribers_see_the_new_policy_when_notified` |
 | The gateway's subscriber reconnects after Redis errors and clears its cache, with a 60 s TTL as a backstop | `test_subscriber_reconnects_after_a_redis_error` |
+| Policies that cannot keep their promise (redaction that can never reach the model input, a guardrail that never runs) are refused | `test_policy_validation.py` |
 
 ### Audit
 
 | Control | Evidence |
 |---|---|
 | Every scan on both transports produces one audit event, covering all messages | `test_grpc_scan_emits_audit_event`, `test_grpc_scans_extra_contents_and_audits_them_once` |
-| Content is never stored, only a hash | `services/guardrail/src/audit/emitter.py` |
+| Content is never stored, only a keyed hash (HMAC) that cannot be reversed by guessing | `test_content_hash_is_keyed` |
+| Dropped audit events (queue overflow, failed writes) are counted | `test_dropped_audit_events_are_counted` |
 
 ### Verification
 
@@ -128,17 +130,17 @@ Severity reflects impact if exploited today. "Phase" is when the fix is planned.
 
 | # | Gap | Severity | Plan |
 |---|---|---|---|
-| G1 | **Redis is unauthenticated and fully trusted.** No configuration sets a Redis password or TLS. Anyone who can write to Redis can store a fake PASS for a known attack text (the cache key is derivable), reset rate limits, or send fake policy invalidations. | High | Phase 1: support `rediss://` with AUTH; sign cache entries with a server-side key. Until then, Redis must be reachable only by VanLLM services. |
+| G1 | ~~Redis unauthenticated and fully trusted.~~ **Mostly fixed:** Compose runs Redis with a password and Helm takes the Redis URL (password, `rediss://` for TLS) from the Secret; scan cache entries carry an HMAC over key and value, so planted or copied entries are ignored (`test_genuine_entry_copied_to_another_key_is_ignored`, `test_scan_ignores_a_poisoned_cache_entry`) and counted (`vanllm_scan_cache_rejected_total`). Remaining: anyone holding the Redis password can still reset rate limits or trigger needless policy refetches. | Low | Keep Redis private (rule 3 below). |
 | G2 | **No encryption between services.** Prompts, completions, and service tokens cross the cluster network in plain text. | High | Phase 1: mutual TLS between services. |
 | G3 | **Stub models are the default** in Docker Compose and in the default Helm values. Stub scanners are regular expressions and keyword lists, trivially bypassed. Only `values.prod.yaml` turns real models on. | High | Partly done: real models now work and the defaults run on a CPU with no Hugging Face login (verified by `services/guardrail/tests/models`, run in the `models` CI workflow); the guardrail logs a warning at startup in stub mode. Still to do: real models by default in Compose and Helm. **Never run stub mode in production.** |
 | G4 | ~~Long messages only partly scanned.~~ **Fixed:** classifier scanners (jailbreak, HAP) now scan long text in overlapping windows; verified with a real model catching an injection placed after 1,000+ tokens (`test_injection_after_the_first_window_is_detected`). The generative judges (Granite Guardian, Llama Guard) have long contexts and read the whole message. | Closed | |
-| G5 | **Some policies send unredacted input to the provider.** In parallel mode, and in conditional stages with `run_llm`, the model call starts before input scanning finishes. This is documented, but the API accepts such policies without warning. | Medium | Phase 1: reject or warn at policy write time when a redacting guardrail is combined with those modes. |
+| G5 | ~~Some policies send unredacted input to the provider.~~ **Fixed:** the management API rejects (422) a redacting guardrail in parallel mode or in or after the first `run_llm` stage, and a conditional policy whose enabled guardrail is in no stage; rollback checks too (`test_policy_validation.py`). A conditional `run_llm` stage now also applies earlier stages' redactions, which it previously ignored (`test_model_started_in_a_later_stage_gets_earlier_redactions`). The default mode is sequential. | Closed | |
 | G6 | **Only one redaction survives when several guardrails redact the same text.** Harmless today, because only the PII scanner redacts. | Medium (latent) | Fix before adding a second redacting scanner: apply redactions in sequence. |
-| G7 | **The audit content hash is unkeyed SHA-256.** For short or predictable content (an SSN, a short prompt), anyone with audit read access can recover it by brute force. | Medium | Phase 1: HMAC with a server-side key. |
+| G7 | ~~Unkeyed audit content hash.~~ **Fixed:** audit content hashes are HMAC-SHA256 under a key derived from `GUARDRAIL_SECRET_KEY` (`test_content_hash_is_keyed`). | Closed | |
 | G8 | **Coarse credentials.** One static admin token with no rotation, roles, or record of admin actions; one service token shared by the gateway and the guardrail. | Medium | Phase 2: SSO and roles for operators; per-service identities (mTLS covers this). |
 | G9 | **Rate limits fail open.** If Redis is unreachable, every request is allowed (availability over limits). | Medium | Phase 1: make the behavior configurable per deployment. |
 | G10 | **Every request verifies its API key against management.** An outage of management stops all traffic, and request floods are amplified onto it. | Medium | Phase 1: in-gateway key cache with pub/sub revocation. |
-| G11 | **No security monitoring.** The code emits no Prometheus metrics; the Grafana dashboards chart metrics that nothing produces. Blocks, redactions, and auth failures are visible only in logs and the audit table. | Medium | Phase 1: emit verdict, auth-failure, and fail-mode metrics. |
+| G11 | ~~No security monitoring.~~ **Fixed:** every service emits Prometheus metrics, including security signals (auth failures, fail mode activations, scanner errors, rejected cache entries, refused policies, dropped audit events), and each dashboard has a security row (`test_metrics.py` and the metrics tests in each service). Remaining: no alert rules ship yet. | Low | Ship Prometheus alert rules for the security signals. |
 | G12 | **No request size limits.** Very large messages tie up scanners and memory. | Low | Phase 1: per-request and per-message limits at the gateway. |
 | G13 | **Kubernetes hardening is partial.** Pods run as non-root, but there are no NetworkPolicies, no read-only root filesystem, and capabilities are not dropped. | Low (High if the cluster is shared) | Phase 1: add NetworkPolicies and a restricted security context. |
 | G14 | **Unpinned supply chain.** Images are pulled by tag (`uv:latest`, LiteLLM `main-stable`, base images), and GitHub Actions by version tag rather than commit. | Low | Pin by digest and commit; add dependency scanning. |
@@ -157,10 +159,11 @@ Until the gaps above are closed, a deployment is only as safe as these rules:
    file publishes every port and uses default credentials; it is for local
    development only.
 3. **Isolate Redis and Postgres** on a private network reachable only by
-   VanLLM services, and set passwords on both.
+   VanLLM services, and set passwords on both (Redis via `redis-url` in the
+   Secret; prefer `rediss://`).
 4. **Generate strong, unique secrets** (`openssl rand -hex 32`) for the API key
-   pepper, the admin token, and the service token. Never deploy the
-   `local-*` defaults.
+   pepper, the admin token, the service token, the guardrail secret key, and
+   the Redis password. Never deploy the `local-*` defaults.
 5. **Keep the admin token with operators.** Services only need the service
    token.
 6. **Prefer sequential mode** for any tenant that relies on PII redaction.
