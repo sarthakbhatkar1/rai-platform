@@ -32,8 +32,10 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-# A syntactically valid but fake SSN (the 000 area number is never issued).
-_FAKE_SSN = "000-12-3456"
+# Voided by the Social Security Administration (it was printed on a sample
+# card in an advertisement), so it belongs to nobody, but it is a valid number
+# that real PII detectors, unlike for 000-12-3456, recognise.
+_FAKE_SSN = "219-09-9999"
 _LEAK_TRIGGER = "LEAK_SSN"
 _ECHO_ALL_TRIGGER = "ECHO_ALL"
 
