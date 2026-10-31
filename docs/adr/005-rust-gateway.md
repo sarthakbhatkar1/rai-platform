@@ -296,11 +296,15 @@ Calls between VanLLM services stay plain HTTP and gRPC until mutual TLS
 
 1. The Rust gateway ships as its own image, `vanllm-gateway-rs`, built only on
    version tags or by hand, like the others.
-2. Compose and Helm can run either gateway. The Python gateway stays the
-   default.
-3. When the Rust gateway passes the smoke test in CI and has run a soak test at
-   least as well as the Python one, it becomes the default.
-4. The Python gateway is then deleted rather than maintained in parallel.
+2. Compose and Helm can run either gateway.
+3. The Rust gateway became the default before the repository went public,
+   ahead of the planned soak test: every feature since milestone 2 (the
+   OpenAI endpoint, streaming, scoped keys, usage, budgets) exists only there,
+   so a new user on the Python default would have met none of them. The Python
+   gateway stays available (`docker-compose.python.yml`, or the
+   `vanllm-gateway` image in Helm), and the smoke test still runs against it.
+4. Once the Rust gateway has run a soak test at least as well as the Python
+   one, the Python gateway is deleted rather than maintained in parallel.
 
 ## Consequences
 

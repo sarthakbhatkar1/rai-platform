@@ -1,8 +1,17 @@
-# Full local VanLLM stack. Bring it up with: make dev (docker-compose up --build)
+# Full local VanLLM stack. Bring it up with: make dev
 #
 # Build context is the repo root so Dockerfiles can copy the shared packages and
 # proto. Services start in dependency order using healthchecks and
 # depends_on.condition: service_healthy.
+#
+# The gateway is the Rust one (services/gateway-rs). docker-compose.python.yml
+# runs the Python gateway instead, until it is retired (ADR 005).
+#
+# The guardrail runs the real models. The first start downloads about 1 GB of
+# weights into the guardrail-models volume, which takes a few minutes; later
+# starts reuse them. GUARDRAIL_STUB_MODELS=true with
+# GUARDRAIL_INSTALL_MODELS=false runs stubs instead, which start at once but
+# detect nothing: for development and CI only, never for real traffic.
 
 name: vanllm
 
@@ -142,10 +151,9 @@ services:
       context: ../..
       dockerfile: services/guardrail/Dockerfile
       args:
-        # Local stacks run stub models, so skip the multi-gigabyte model
-        # dependencies. Set GUARDRAIL_INSTALL_MODELS=true together with
-        # GUARDRAIL_STUB_MODELS=false to run the real scanners.
-        INSTALL_MODELS: ${GUARDRAIL_INSTALL_MODELS:-false}
+        # The model libraries (PyTorch CPU build, Transformers, Presidio).
+        # false builds a small image that can only run stubs.
+        INSTALL_MODELS: ${GUARDRAIL_INSTALL_MODELS:-true}
     environment:
       GUARDRAIL_REDIS_URL: redis://:${VANLLM_REDIS_PASSWORD:-local-redis-password}@redis:6379/0
       GUARDRAIL_MANAGEMENT_BASE_URL: http://management:8003
@@ -153,7 +161,12 @@ services:
       GUARDRAIL_SERVICE_TOKEN: ${VANLLM_SERVICE_TOKEN:-local-service-token}
       GUARDRAIL_SECRET_KEY: ${VANLLM_GUARDRAIL_SECRET_KEY:-local-guardrail-secret}
       GUARDRAIL_OTLP_ENDPOINT: http://jaeger:4317
-      GUARDRAIL_STUB_MODELS: ${GUARDRAIL_STUB_MODELS:-true}
+      GUARDRAIL_STUB_MODELS: ${GUARDRAIL_STUB_MODELS:-false}
+      # Hugging Face token, only for gated opt-in models; the defaults need none.
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      # Model weights, downloaded on the first start and kept across restarts.
+      - guardrail-models:/models
     ports:
       - "8001:8001"
       - "50051:50051"
@@ -167,11 +180,13 @@ services:
       interval: 10s
       timeout: 5s
       retries: 20
+      # The first start downloads the model weights.
+      start_period: 600s
 
   gateway:
     build:
       context: ../..
-      dockerfile: services/gateway/Dockerfile
+      dockerfile: services/gateway-rs/Dockerfile
     environment:
       GATEWAY_GUARDRAIL_GRPC_TARGET: guardrail:50051
       GATEWAY_GUARDRAIL_SERVICE_TOKEN: ${VANLLM_SERVICE_TOKEN:-local-service-token}
@@ -192,11 +207,13 @@ services:
         condition: service_healthy
       litellm:
         condition: service_healthy
+    # The image has no shell or Python; the binary checks itself.
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready')"]
+      test: ["CMD", "/usr/local/bin/vanllm-gateway", "healthcheck"]
       interval: 10s
       timeout: 5s
       retries: 10
 
 volumes:
   postgres_data:
+  guardrail-models:

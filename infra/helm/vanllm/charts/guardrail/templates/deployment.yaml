@@ -23,6 +23,8 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
+        # Makes the model cache volume writable by that user.
+        fsGroup: 1000
       {{- if .Values.gpu.enabled }}
       tolerations:
         - key: {{ .Values.gpu.tolerationKey }}
@@ -65,6 +67,11 @@ spec:
               value: {{ .Values.global.otlpEndpoint | quote }}
             - name: GUARDRAIL_STUB_MODELS
               value: {{ .Values.stubModels | quote }}
+          volumeMounts:
+            # The image's own /models belongs to its build user, not the user
+            # the pod runs as, so weights go to a volume the pod can write.
+            - name: models
+              mountPath: /models
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           livenessProbe:
@@ -86,3 +93,12 @@ spec:
             # Models can take minutes to load, so allow a long startup window.
             failureThreshold: 60
             periodSeconds: 10
+      volumes:
+        - name: models
+          {{- if .Values.modelCache.existingClaim }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.modelCache.existingClaim }}
+          {{- else }}
+          emptyDir:
+            sizeLimit: {{ .Values.modelCache.sizeLimit }}
+          {{- end }}

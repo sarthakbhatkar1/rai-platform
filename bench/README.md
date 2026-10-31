@@ -10,12 +10,13 @@ directly as the baseline.
 On a Linux machine with Docker, uv, and make:
 
 ```bash
-# Real guardrail models; the default stubs only measure the plumbing.
-export GUARDRAIL_STUB_MODELS=false
-
 make benchmark          # the Rust gateway, OpenAI API
 make benchmark-python   # the Python gateway, VanLLM API
 ```
+
+The guardrail runs the real models, as it does by default; the first start
+downloads their weights. Stub models (`GUARDRAIL_STUB_MODELS=true`) would
+measure only the plumbing.
 
 Each run writes `bench/results/<time>-<label>/` with `results.json` (every
 number, the machine, the commit, and the settings) and `report.md` (the

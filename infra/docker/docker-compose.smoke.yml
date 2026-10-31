@@ -1,10 +1,11 @@
-# Override for running the stack without any model provider key, used by the
-# CI smoke test and handy locally. It adds a mock OpenAI compatible model
-# (scripts/mock_llm.py) and points the gateway at it instead of LiteLLM.
+# Override for running the stack without any model provider key: make demo,
+# and the CI smoke test. It adds a mock OpenAI compatible model
+# (scripts/mock_llm.py) that echoes the request, and points the gateway at it
+# instead of LiteLLM. The guardrails are unchanged (real models by default).
 #
 #   docker compose -f infra/docker/docker-compose.yml \
 #     -f infra/docker/docker-compose.smoke.yml up --build --wait gateway
-#   python scripts/smoke_test.py --mock-llm
+#   python scripts/smoke_test.py --mock-llm --openai
 
 services:
   mock-llm:

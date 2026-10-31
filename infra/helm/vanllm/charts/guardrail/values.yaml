@@ -18,7 +18,15 @@ service:
   httpPort: 8001
   grpcPort: 50051
 
-stubModels: true
+# Real models; true runs stubs that detect nothing (development only).
+stubModels: false
+
+# Where model weights download on first start (HF_HOME, /models in the image).
+# An emptyDir by default, so each new pod downloads them; set existingClaim to
+# a PersistentVolumeClaim to download once and share them across pods.
+modelCache:
+  existingClaim: ""
+  sizeLimit: 10Gi
 
 gpu:
   enabled: false
