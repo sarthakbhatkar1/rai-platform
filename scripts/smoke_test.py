@@ -35,8 +35,13 @@ from typing import Any
 
 import httpx
 
-_FAKE_SSN = "000-12-3456"  # what scripts/mock_llm.py leaks on LEAK_SSN
-_INPUT_SSN = "123-45-6789"
+# 219-09-9999 was printed on a sample card in an advertisement and voided by
+# the Social Security Administration, so it belongs to nobody, yet it passes
+# Presidio's SSN checks. Well known fakes such as 123-45-6789 or 000-12-3456
+# do not: the real PII scanner rightly rejects them as impossible numbers,
+# so only the stub scanner would ever redact them.
+_INPUT_SSN = "219-09-9999"
+_FAKE_SSN = _INPUT_SSN  # what scripts/mock_llm.py leaks on LEAK_SSN
 
 
 class Smoke:
@@ -245,10 +250,11 @@ class Smoke:
             ],
         )
         reply = self.reply_text(r) if r.status_code == 200 else ""
+        rules = r.json().get("vanllm", {}).get("triggered_rules") if r.status_code == 200 else None
         self.check(
             "PII in an earlier message is redacted before it reaches the model",
             "[REDACTED]" in reply and _INPUT_SSN not in reply,
-            f"HTTP {r.status_code} model saw: {reply[:200]}",
+            f"HTTP {r.status_code} model saw: {reply[:200]} rules: {rules}",
         )
 
         r = self.authed_chat("Read me the record LEAK_SSN")

@@ -7,7 +7,7 @@ COMPOSE := docker compose $(ENV_FILE) -f infra/docker/docker-compose.yml
 SERVICES := gateway guardrail management
 CHARTS := infra/helm/vanllm infra/helm/observability
 
-.PHONY: dev demo logs test lint build seed benchmark benchmark-python proto down clean help
+.PHONY: dev demo logs test lint build seed benchmark benchmark-python benchmark-guardrails proto down clean help
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -64,6 +64,16 @@ benchmark-python: ## The same on the Python gateway, over the /v1/chat API both 
 	$(BENCH_COMPOSE) -f infra/docker/docker-compose.python.yml up --build --wait \
 		--wait-timeout 900 gateway bench-mock
 	$(BENCH_RUN) --label python --api vanllm $(BENCH_ARGS)
+
+# PyTorch's CPU build by default; a CUDA index for GPU machines, for example
+# https://download.pytorch.org/whl/cu124
+TORCH_INDEX_URL ?= https://download.pytorch.org/whl/cpu
+
+benchmark-guardrails: ## Guardrail accuracy and latency (bench/guardrails); GUARDRAIL_BENCH_ARGS passes options
+	cd services/guardrail && uv venv --allow-existing .venv \
+		&& uv pip install --python .venv --index-url $(TORCH_INDEX_URL) torch \
+		&& uv pip install --python .venv -e ".[models]" ../../packages/vanllm-commons httpx \
+		&& .venv/bin/python ../../bench/guardrails/run.py $(GUARDRAIL_BENCH_ARGS)
 
 helm-lint: ## Lint all Helm charts
 	@for chart in $(CHARTS); do helm lint $$chart || exit 1; done
