@@ -3,9 +3,15 @@ info:
   title: VanLLM Gateway API
   version: 0.1.0
   description: >
-    External entrypoint for guarded LLM completions. Authenticated with an API
-    key header and a tenant header. Every response carries vanllm metadata
-    describing the guardrail decision.
+    External entrypoint for guarded LLM completions. Two APIs share one
+    pipeline. /v1/chat and /v1/complete are the VanLLM API: every response
+    carries vanllm metadata describing the guardrail decision.
+    /v1/chat/completions is OpenAI compatible (Rust gateway only): standard
+    bodies and errors, with the guardrail decision in x-vanllm-* headers, so
+    OpenAI SDKs work by changing only their base URL. The API key goes in the
+    x-vanllm-key header or as a bearer token. The x-vanllm-tenant header is
+    optional; when sent, the key must belong to that tenant, and without it the
+    tenant is the one the key belongs to (the Python gateway requires it).
 servers:
   - url: https://api.vanllm.example.com
     description: Production
@@ -14,7 +20,115 @@ servers:
 security:
   - ApiKeyAuth: []
     TenantHeader: []
+  - ApiKeyAuth: []
+  - BearerAuth: []
 paths:
+  /v1/chat/completions:
+    post:
+      summary: OpenAI compatible chat completion with guardrails
+      description: >
+        Takes and returns the OpenAI chat completions format. Every request
+        field is forwarded to the model; only messages a guardrail redacted
+        are rewritten (text parts are replaced, other parts such as images are
+        kept). Every choice of the reply is scanned. stream true is not
+        supported yet. A blocked request or reply returns 400 with code
+        content_policy_violation. A request the model itself rejects (an
+        unknown model, a bad parameter) returns the model's status and error
+        unchanged. Errors use the OpenAI shape.
+      operationId: chatCompletions
+      parameters:
+        - name: x-vanllm-conversation-id
+          in: header
+          required: false
+          description: Ties the request to a conversation in the audit log.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: An OpenAI chat completions request.
+              required: [model, messages]
+              additionalProperties: true
+              properties:
+                model:
+                  type: string
+                messages:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [role]
+                    additionalProperties: true
+      responses:
+        "200":
+          description: An OpenAI chat completion, with redactions applied
+          headers:
+            x-vanllm-turn-id:
+              schema:
+                type: string
+            x-vanllm-blocked:
+              schema:
+                type: string
+                enum: ["true", "false"]
+            x-vanllm-input-verdict:
+              schema:
+                $ref: "#/components/schemas/Verdict"
+            x-vanllm-output-verdict:
+              schema:
+                $ref: "#/components/schemas/Verdict"
+            x-vanllm-triggered-rules:
+              description: Comma separated; absent when no rule fired.
+              schema:
+                type: string
+            x-vanllm-execution-mode:
+              schema:
+                type: string
+            x-vanllm-scan-latency-ms:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          description: >
+            Invalid request, or blocked by guardrail policy (code
+            content_policy_violation, with the x-vanllm-* headers).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "401":
+          description: Missing or invalid API key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "429":
+          description: Tenant rate limit exceeded
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "503":
+          description: A required upstream dependency is unavailable
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
   /v1/chat:
     post:
       summary: OpenAI compatible chat completion with guardrails
@@ -103,6 +217,10 @@ components:
       type: apiKey
       in: header
       name: x-vanllm-tenant
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: The API key as a bearer token, as OpenAI SDKs send it.
   responses:
     Unauthorized:
       description: Missing or invalid credentials
@@ -139,6 +257,29 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
   schemas:
+    Verdict:
+      type: string
+      enum: [PASS, FLAG, REDACT, BLOCK]
+    OpenAIError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          properties:
+            message:
+              type: string
+            type:
+              type: string
+              description: >
+                invalid_request_error, authentication_error, permission_error,
+                not_found_error, rate_limit_error, or api_error.
+            param:
+              type: string
+              nullable: true
+            code:
+              type: string
+              description: The VanLLM error code, e.g. content_policy_violation.
     Message:
       type: object
       required: [role, content]

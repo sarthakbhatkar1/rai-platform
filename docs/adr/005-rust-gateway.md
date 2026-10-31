@@ -79,6 +79,24 @@ SDKs work by changing only the base URL:
   error, so SDKs raise their usual exception.
 - The smoke test gains checks that use the official OpenAI Python SDK.
 
+Decided while building it:
+
+- Every request field is forwarded to the model, so parameters such as
+  `temperature`, `tools`, and `response_format` keep working. Only messages a
+  guardrail redacted are rewritten. Text in content parts is scanned; when a
+  message is redacted its text parts become one redacted part and other parts
+  (images, audio) are kept.
+- Every choice of the reply is scanned when the caller asks for several (`n`).
+- A request the model rejects (an unknown model, a bad parameter) returns the
+  model's status and error unchanged, instead of a 503 that SDKs would retry.
+  It does not count as a circuit breaker failure: otherwise one caller's bad
+  requests would cut off every tenant. This applies on every route.
+- `stream: true` returns 400 until the streaming milestone.
+- The tenant header becomes optional on the VanLLM routes too: with only a
+  key, the tenant is the one the key belongs to.
+- Known gap: tool call arguments in assistant messages and in replies are not
+  scanned yet. They belong with the agent and MCP work in Phase 3.
+
 ### Later milestones
 
 In rough order: streaming with windowed output scanning, scoped keys with

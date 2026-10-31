@@ -173,3 +173,32 @@ class TenantService:
         )
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none() is not None
+
+    async def resolve_key_hash(self, key_hash: str) -> str | None:
+        """Return the tenant an API key belongs to, from the key alone.
+
+        Lets callers authenticate with only a key, as OpenAI SDKs do. Keys are
+        256 bit random, so a hash identifies at most one key; if two keys ever
+        shared a hash, which tenant was meant would be unknowable, so neither
+        resolves.
+
+        Args:
+            key_hash: The peppered hash presented by the gateway.
+
+        Returns:
+            The tenant id when exactly one unrevoked key of an active tenant
+            matches, None otherwise.
+        """
+
+        stmt = (
+            select(ApiKey.tenant_id)
+            .join(Tenant, Tenant.id == ApiKey.tenant_id)
+            .where(
+                ApiKey.key_hash == key_hash,
+                ApiKey.revoked_at.is_(None),
+                Tenant.status == TenantStatus.ACTIVE,
+            )
+            .limit(2)
+        )
+        tenants = (await self._session.execute(stmt)).scalars().all()
+        return tenants[0] if len(tenants) == 1 else None

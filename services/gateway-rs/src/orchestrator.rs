@@ -16,13 +16,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::circuit_breaker::CircuitBreaker;
 use crate::clients::guardrail::{GuardrailClient, ScanRequest, SegmentResult, Verdict};
-use crate::clients::llm::{LlmClient, Message, completion_text, with_completion_text};
+use crate::clients::llm::{
+    LlmClient, Message, Passthrough, choice_count, completion_text, with_completion_text,
+    with_message_text,
+};
 use crate::error::GatewayError;
 use crate::metrics::{GUARDRAIL_DEGRADED, VERDICTS};
 use crate::policy::{Direction, ExecutionMode, FailMode, TenantPolicy};
@@ -31,10 +34,15 @@ use crate::policy::{Direction, ExecutionMode, FailMode, TenantPolicy};
 #[derive(Clone, Debug)]
 pub struct TurnRequest {
     pub tenant_id: String,
-    pub conversation_id: Uuid,
+    /// For correlating audit events; OpenAI requests may not have one.
+    pub conversation_id: Option<Uuid>,
     pub turn_id: Uuid,
+    /// The text of each message, as scanned.
     pub messages: Vec<Message>,
     pub model: String,
+    /// The caller's original OpenAI request, when it came in on the OpenAI
+    /// route; None sends just the model and messages, as the Python gateway.
+    pub passthrough: Option<Passthrough>,
 }
 
 impl TurnRequest {
@@ -140,7 +148,7 @@ impl GuardrailGate<'_> {
             .scan(ScanRequest {
                 turn_id: request.turn_id,
                 tenant_id: &request.tenant_id,
-                conversation_id: Some(request.conversation_id),
+                conversation_id: request.conversation_id,
                 guardrail_ids,
                 content: request.messages[primary].content.clone(),
                 direction: Direction::Input,
@@ -162,6 +170,8 @@ impl GuardrailGate<'_> {
         outcome
     }
 
+    /// Scan every choice of the completion: the first as the main content,
+    /// the rest (when the caller asked for several) as extra contents.
     async fn scan_output(
         &self,
         request: &TurnRequest,
@@ -171,12 +181,14 @@ impl GuardrailGate<'_> {
         self.scan(ScanRequest {
             turn_id: request.turn_id,
             tenant_id: &request.tenant_id,
-            conversation_id: Some(request.conversation_id),
+            conversation_id: request.conversation_id,
             guardrail_ids: policy.enabled_output_ids(),
-            content: completion_text(completion).to_owned(),
+            content: completion_text(completion, 0).to_owned(),
             direction: Direction::Output,
             parameters: policy.guardrail_parameters(Direction::Output),
-            extra_contents: Vec::new(),
+            extra_contents: (1..choice_count(completion))
+                .map(|choice| completion_text(completion, choice).to_owned())
+                .collect(),
         })
         .await
     }
@@ -284,23 +296,51 @@ async fn invoke(
     request: &TurnRequest,
     redactions: &BTreeMap<usize, String>,
 ) -> Result<Value, GatewayError> {
-    let mut messages = request.messages.clone();
-    for (index, text) in redactions {
-        if let Some(message) = messages.get_mut(*index) {
-            message.content.clone_from(text);
+    let body = upstream_body(request, redactions);
+    let call = async {
+        match deps.llm.chat_completion(&body, request.turn_id).await {
+            // A request the model rejects is the caller's mistake, not an
+            // outage, so it must not trip the breaker for every tenant.
+            Err(rejected @ GatewayError::UpstreamRejected { .. }) => Ok(Err(rejected)),
+            other => other.map(Ok),
         }
-    }
-    let call = deps
-        .llm
-        .chat_completion(&request.model, &messages, request.turn_id);
+    };
     match deps.llm_breaker.call(call).await {
+        Ok(result) => result,
         Err(GatewayError::CircuitOpen { .. }) => Err(GatewayError::UpstreamUnavailable {
             target: "litellm",
             message: "litellm circuit open".into(),
             retry_after_seconds: 2,
         }),
-        other => other,
+        Err(error) => Err(error),
     }
+}
+
+/// The chat completions body for the model, with every redacted message
+/// replaced by its redacted version.
+fn upstream_body(request: &TurnRequest, redactions: &BTreeMap<usize, String>) -> Value {
+    let Some(passthrough) = &request.passthrough else {
+        let mut messages = request.messages.clone();
+        for (index, text) in redactions {
+            if let Some(message) = messages.get_mut(*index) {
+                message.content.clone_from(text);
+            }
+        }
+        return json!({ "model": request.model, "messages": messages });
+    };
+    let messages = passthrough
+        .messages
+        .iter()
+        .enumerate()
+        .map(|(index, message)| match redactions.get(&index) {
+            Some(text) => with_message_text(message, text),
+            None => message.clone(),
+        })
+        .collect();
+    let mut body = passthrough.params.clone();
+    body.insert("model".into(), Value::String(request.model.clone()));
+    body.insert("messages".into(), Value::Array(messages));
+    Value::Object(body)
 }
 
 /// Guardrail metadata attached to every response.
@@ -348,19 +388,25 @@ fn blocked(
     }
 }
 
-/// A successful response. When the output was redacted, the completion text
-/// is replaced with the redacted text.
+/// A successful response. When the output was redacted, each redacted
+/// choice's text is replaced with its redacted text.
 fn success(
     request: &TurnRequest,
-    completion: Value,
+    mut completion: Value,
     input: &Outcome,
     output: &Outcome,
     mode: ExecutionMode,
 ) -> ChatResponse {
-    let completion = match (&output.verdict, &output.redacted_content) {
-        (Verdict::Redact, Some(text)) => with_completion_text(&completion, text),
-        _ => completion,
-    };
+    if output.verdict == Verdict::Redact {
+        let redactions = std::iter::once(&output.redacted_content)
+            .chain(output.extra_results.iter().map(|s| &s.redacted_content))
+            .enumerate();
+        for (choice, redacted) in redactions {
+            if let Some(text) = redacted {
+                completion = with_completion_text(&completion, choice, text);
+            }
+        }
+    }
     let mut triggered = input.triggered_rules.clone();
     triggered.extend(output.triggered_rules.iter().cloned());
     ChatResponse {
@@ -491,10 +537,11 @@ mod tests {
     fn turn(messages: Vec<Message>) -> TurnRequest {
         TurnRequest {
             tenant_id: "t1".into(),
-            conversation_id: Uuid::new_v4(),
+            conversation_id: Some(Uuid::new_v4()),
             turn_id: Uuid::new_v4(),
             messages,
             model: "m".into(),
+            passthrough: None,
         }
     }
 

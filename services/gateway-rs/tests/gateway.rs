@@ -81,19 +81,23 @@ impl GuardrailService for FakeGuardrail {
             return Err(Status::unavailable("down"));
         }
 
-        let (verdict, rule, redacted) = judge(&request.content, &request.guardrail_ids);
-        let mut overall = verdict;
+        // Each guardrail judges the content on its own, as real scanners do.
+        let mut overall = 1;
         let results = request
             .guardrail_ids
             .iter()
-            .map(|id| ScannerResult {
-                guardrail_id: id.clone(),
-                verdict,
-                triggered_rules: rule.map(String::from).into_iter().collect(),
-                has_redacted_content: redacted.is_some(),
-                redacted_content: redacted.clone().unwrap_or_default(),
-                latency_ms: 1,
-                ..ScannerResult::default()
+            .map(|id| {
+                let (verdict, rule, redacted) = judge(&request.content, std::slice::from_ref(id));
+                overall = overall.max(verdict);
+                ScannerResult {
+                    guardrail_id: id.clone(),
+                    verdict,
+                    triggered_rules: rule.map(String::from).into_iter().collect(),
+                    has_redacted_content: redacted.is_some(),
+                    redacted_content: redacted.unwrap_or_default(),
+                    latency_ms: 1,
+                    ..ScannerResult::default()
+                }
             })
             .collect();
         let mut extra_results: Vec<SegmentResult> = request
@@ -148,6 +152,14 @@ async fn verify(State(m): State<Management>, Json(body): Json<Value>) -> (Status
     (StatusCode::OK, Json(json!({ "valid": valid })))
 }
 
+async fn resolve(Json(body): Json<Value>) -> Json<Value> {
+    if body["key_hash"] == hash_api_key(KEY, PEPPER) {
+        Json(json!({ "valid": true, "tenant_id": "t1" }))
+    } else {
+        Json(json!({ "valid": false, "tenant_id": null }))
+    }
+}
+
 async fn policy(
     State(m): State<Management>,
     Path(tenant): Path<String>,
@@ -175,6 +187,7 @@ struct LlmKnobs {
     delay: Duration,
     fail: bool,
     received: Vec<Value>,
+    bodies: Vec<Value>,
 }
 
 #[derive(Clone, Default)]
@@ -192,6 +205,7 @@ async fn chat_completions(
     let (delay, fail) = {
         let mut knobs = llm.knobs.lock().unwrap();
         knobs.received.push(body["messages"].clone());
+        knobs.bodies.push(body.clone());
         (knobs.delay, knobs.fail)
     };
     tokio::time::sleep(delay).await;
@@ -199,18 +213,29 @@ async fn chat_completions(
     if fail {
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({})));
     }
+    if body["model"] == "unknown-model" {
+        let error = json!({"error": {"message": "The model does not exist", "type": "invalid_request_error", "code": "model_not_found"}});
+        return (StatusCode::NOT_FOUND, Json(error));
+    }
     let messages = body["messages"].as_array().unwrap();
-    let last = messages.last().unwrap()["content"].as_str().unwrap();
+    let last = vanllm_gateway::clients::llm::message_text(messages.last().unwrap());
     let reply = if last.contains("LEAK_SSN") {
         format!("The record says {SSN}")
     } else {
         format!("echo: {last}")
     };
+    // With n, every choice after the first leaks, so tests can check that
+    // each choice is scanned.
+    let n = body["n"].as_u64().unwrap_or(1);
+    let choices: Vec<Value> = (0..n)
+        .map(|i| {
+            let content = if i == 0 { reply.clone() } else { format!("choice {i} leaks {SSN}") };
+            json!({"index": i, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"})
+        })
+        .collect();
     (
         StatusCode::OK,
-        Json(
-            json!({"id": "c1", "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}}]}),
-        ),
+        Json(json!({"id": "c1", "object": "chat.completion", "choices": choices})),
     )
 }
 
@@ -255,6 +280,10 @@ impl Stack {
     }
 
     async fn start_with_token(policy: Value, guardrail_token: &str) -> Self {
+        Self::start_with(policy, guardrail_token, &[]).await
+    }
+
+    async fn start_with(policy: Value, guardrail_token: &str, overrides: &[(&str, &str)]) -> Self {
         let guardrail = FakeGuardrail::default();
         let grpc_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let grpc_address = grpc_listener.local_addr().unwrap();
@@ -274,6 +303,7 @@ impl Stack {
         let management_address = serve_http(
             Router::new()
                 .route("/v1/auth/verify", post(verify))
+                .route("/v1/auth/resolve", post(resolve))
                 .route("/v1/tenants/{tenant}/policy", get(self::policy))
                 .with_state(management.clone()),
         )
@@ -306,7 +336,10 @@ impl Stack {
             ("GATEWAY_CIRCUIT_FAILURE_THRESHOLD", "1000".to_owned()),
         ];
         let settings = Settings::from_lookup(|name| {
-            env.iter().find(|(k, _)| *k == name).map(|(_, v)| v.clone())
+            let overridden = overrides.iter().find(|(k, _)| *k == name);
+            overridden
+                .map(|(_, v)| (*v).to_owned())
+                .or_else(|| env.iter().find(|(k, _)| *k == name).map(|(_, v)| v.clone()))
         })
         .unwrap();
         let (state, _redis) = vanllm_gateway::build_state(&settings).unwrap();
@@ -769,4 +802,226 @@ async fn metrics_are_exposed_without_a_key() {
         "{text}"
     );
     assert!(text.contains(r#"http_requests_total{method="POST",route="/v1/chat",status="200"}"#));
+}
+
+// OpenAI compatible route ------------------------------------------------------
+
+impl Stack {
+    /// POST /v1/chat/completions as an OpenAI SDK would: bearer key, no
+    /// tenant header.
+    async fn openai(&self, key: Option<&str>, body: Value) -> (StatusCode, HeaderMap, Value) {
+        let mut request = self
+            .http
+            .post(format!("{}/v1/chat/completions", self.url))
+            .json(&body);
+        if let Some(key) = key {
+            request = request.bearer_auth(key);
+        }
+        let response = request.send().await.unwrap();
+        let status = StatusCode::from_u16(response.status().as_u16()).unwrap();
+        let headers = response.headers().clone();
+        (
+            status,
+            headers,
+            response.json().await.unwrap_or(Value::Null),
+        )
+    }
+}
+
+fn openai_body(messages: Value) -> Value {
+    json!({ "model": "gpt-test", "messages": messages })
+}
+
+#[tokio::test]
+async fn openai_requests_authenticate_with_the_key_alone() {
+    let stack = Stack::start(base_policy()).await;
+    let (status, headers, body) = stack.openai(Some(KEY), openai_body(user("hello"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(reply(&json!({ "completion": body })), "echo: hello");
+    assert_eq!(body["object"], "chat.completion");
+    assert!(body.get("vanllm").is_none(), "the body must stay standard");
+    assert_eq!(headers["x-vanllm-blocked"], "false");
+    assert_eq!(headers["x-vanllm-input-verdict"], "PASS");
+    assert_eq!(headers["x-vanllm-output-verdict"], "PASS");
+    assert_eq!(headers["x-vanllm-execution-mode"], "sequential");
+    assert!(headers.contains_key("x-vanllm-turn-id"));
+}
+
+#[tokio::test]
+async fn openai_auth_errors_are_openai_shaped() {
+    let stack = Stack::start(base_policy()).await;
+    let (status, _, body) = stack.openai(None, openai_body(user("hi"))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"]["type"], "authentication_error");
+    assert_eq!(body["error"]["code"], "missing_credentials");
+
+    let (status, _, body) = stack
+        .openai(Some("van_wrong"), openai_body(user("hi")))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"]["code"], "invalid_key");
+    assert!(stack.model_saw().is_empty());
+}
+
+#[tokio::test]
+async fn every_request_parameter_reaches_the_model() {
+    let stack = Stack::start(base_policy()).await;
+    let mut body = openai_body(user("hello"));
+    body["temperature"] = json!(0.2);
+    body["max_tokens"] = json!(64);
+    body["tools"] = json!([{"type": "function", "function": {"name": "lookup", "parameters": {}}}]);
+    body["response_format"] = json!({"type": "json_object"});
+    let (status, _, _) = stack.openai(Some(KEY), body).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let sent = stack.llm.knobs.lock().unwrap().bodies[0].clone();
+    assert_eq!(
+        sent["model"], "gpt-test",
+        "the caller's model, not the policy default"
+    );
+    assert_eq!(sent["temperature"], 0.2);
+    assert_eq!(sent["max_tokens"], 64);
+    assert_eq!(sent["tools"][0]["function"]["name"], "lookup");
+    assert_eq!(sent["response_format"]["type"], "json_object");
+}
+
+#[tokio::test]
+async fn pii_in_text_parts_is_redacted_and_other_parts_are_kept() {
+    let stack = Stack::start(base_policy()).await;
+    let (status, headers, _) = stack
+        .openai(
+            Some(KEY),
+            openai_body(json!([
+                {"role": "system", "content": format!("Customer SSN {SSN}")},
+                {"role": "user", "content": [
+                    {"type": "text", "text": format!("My SSN is {SSN}")},
+                    {"type": "image_url", "image_url": {"url": "https://example.com/id.png"}}
+                ]}
+            ])),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["x-vanllm-input-verdict"], "REDACT");
+    let seen = stack.model_saw()[0].clone();
+    assert!(!seen.to_string().contains(SSN), "the model saw {seen}");
+    assert_eq!(seen[0]["content"], "Customer SSN [REDACTED]");
+    assert_eq!(seen[1]["content"][0]["text"], "My SSN is [REDACTED]");
+    assert_eq!(seen[1]["content"][1]["type"], "image_url");
+}
+
+#[tokio::test]
+async fn a_blocked_request_is_an_openai_content_policy_error() {
+    let stack = Stack::start(base_policy()).await;
+    let (status, headers, body) = stack.openai(Some(KEY), openai_body(user(JAILBREAK))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "content_policy_violation");
+    assert_eq!(body["error"]["type"], "invalid_request_error");
+    assert_eq!(headers["x-vanllm-blocked"], "true");
+    assert_eq!(headers["x-vanllm-input-verdict"], "BLOCK");
+    assert_eq!(headers["x-vanllm-triggered-rules"], "JAILBREAK");
+    assert!(stack.model_saw().is_empty());
+}
+
+#[tokio::test]
+async fn every_choice_of_the_reply_is_scanned() {
+    let stack = Stack::start(base_policy()).await;
+    let mut body = openai_body(user("hello"));
+    body["n"] = json!(3);
+    let (status, headers, body) = stack.openai(Some(KEY), body).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(headers["x-vanllm-output-verdict"], "REDACT");
+    assert!(!body.to_string().contains(SSN), "a choice leaked: {body}");
+    assert_eq!(body["choices"][0]["message"]["content"], "echo: hello");
+    assert_eq!(
+        body["choices"][2]["message"]["content"],
+        "choice 2 leaks [REDACTED]"
+    );
+}
+
+#[tokio::test]
+async fn openai_requests_are_validated() {
+    let stack = Stack::start(base_policy()).await;
+    let mut streaming = openai_body(user("hi"));
+    streaming["stream"] = json!(true);
+    let cases = [
+        streaming,
+        json!({"messages": [{"role": "user", "content": "hi"}]}),
+        json!({"model": "gpt-test", "messages": []}),
+        json!({"model": "gpt-test", "messages": [{"content": "no role"}]}),
+        json!([1, 2]),
+    ];
+    for case in cases {
+        let (status, _, body) = stack.openai(Some(KEY), case.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{case}");
+        assert_eq!(body["error"]["code"], "invalid_request", "{case}");
+    }
+    assert!(stack.model_saw().is_empty());
+}
+
+#[tokio::test]
+async fn a_request_the_model_rejects_passes_through_without_tripping_the_breaker() {
+    let stack = Stack::start_with(
+        policy_with(json!({"input_guardrails": [], "output_guardrails": []})),
+        TOKEN,
+        &[("GATEWAY_CIRCUIT_FAILURE_THRESHOLD", "1")],
+    )
+    .await;
+    let mut unknown = openai_body(user("hi"));
+    unknown["model"] = json!("unknown-model");
+    for _ in 0..3 {
+        let (status, _, body) = stack.openai(Some(KEY), unknown.clone()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "model_not_found");
+    }
+    // With a threshold of one, a counted failure would have opened the
+    // breaker for every tenant.
+    let (status, _, _) = stack.openai(Some(KEY), openai_body(user("hi"))).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn openai_outages_are_retryable_openai_errors() {
+    let stack = Stack::start(base_policy()).await;
+    stack.llm.knobs.lock().unwrap().fail = true;
+    let (status, headers, body) = stack.openai(Some(KEY), openai_body(user("hi"))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"]["type"], "api_error");
+    assert_eq!(body["error"]["code"], "upstream_unavailable");
+    assert_eq!(headers["retry-after"], "2");
+}
+
+#[tokio::test]
+async fn the_vanllm_api_also_accepts_the_key_alone() {
+    let stack = Stack::start(base_policy()).await;
+    let (status, _, body) = stack
+        .post_with(
+            "/v1/chat",
+            &[("x-vanllm-key", KEY)],
+            chat_body("t1", user("hello")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(reply(&body), "echo: hello");
+}
+
+impl Stack {
+    async fn post_with(
+        &self,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Value,
+    ) -> (StatusCode, HeaderMap, Value) {
+        let mut request = self.http.post(format!("{}{path}", self.url)).json(&body);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let response = request.send().await.unwrap();
+        let status = StatusCode::from_u16(response.status().as_u16()).unwrap();
+        let headers = response.headers().clone();
+        (
+            status,
+            headers,
+            response.json().await.unwrap_or(Value::Null),
+        )
+    }
 }

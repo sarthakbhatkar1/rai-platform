@@ -81,6 +81,7 @@ static HTTP_LATENCY: LazyLock<HistogramVec> = LazyLock::new(|| {
 const ROUTES: &[&str] = &[
     "/v1/chat",
     "/v1/complete",
+    "/v1/chat/completions",
     "/health/live",
     "/health/ready",
     "/metrics",

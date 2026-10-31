@@ -11,6 +11,8 @@ from src.api.auth import ADMIN, SERVICE
 from src.api.schemas import (
     CreateApiKeyResponse,
     CreateTenantRequest,
+    ResolveKeyRequest,
+    ResolveKeyResponse,
     TenantResponse,
     UpdateTenantRequest,
     VerifyKeyRequest,
@@ -126,3 +128,15 @@ async def verify_key(
         tenant_id=body.tenant_id, key_hash=body.key_hash
     )
     return VerifyKeyResponse(valid=valid)
+
+
+@router.post("/v1/auth/resolve", response_model=ResolveKeyResponse, dependencies=SERVICE)
+async def resolve_key(
+    request: Request,
+    body: ResolveKeyRequest,
+    session: AsyncSession = Depends(get_session, scope="function"),
+) -> ResolveKeyResponse:
+    """Find the tenant of a hashed API key, for callers that send only a key."""
+
+    tenant_id = await _service(request, session).resolve_key_hash(body.key_hash)
+    return ResolveKeyResponse(valid=tenant_id is not None, tenant_id=tenant_id)

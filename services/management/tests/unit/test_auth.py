@@ -120,6 +120,10 @@ async def test_admin_and_service_tokens_reach_their_routes(client) -> None:
     assert verify.status_code == 200
     assert verify.json() == {"valid": False}
 
+    resolve = await client.post("/v1/auth/resolve", json={"key_hash": "x"}, headers=_SERVICE)
+    assert resolve.status_code == 200
+    assert resolve.json() == {"valid": False, "tenant_id": None}
+
     # Auth passes; the tenant simply has no policy yet.
     policy = await client.get("/v1/tenants/t1/policy", headers=_SERVICE)
     assert policy.status_code == 404
