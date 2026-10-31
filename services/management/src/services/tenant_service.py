@@ -2,7 +2,13 @@
 
 Handles tenant onboarding and API key provisioning. API keys are returned in
 plaintext exactly once at creation; only the peppered hash is stored. Key
-verification compares the stored hash and checks the revocation timestamp.
+verification compares the stored hash and checks revocation, expiry, and the
+tenant's status.
+
+A key may be scoped to some models and given its own rate limits. Those are
+enforced by the gateway, so a scoped key is only valid for a caller that says
+it enforces scopes; a gateway that does not know about scopes cannot be used
+to get around them.
 """
 
 from __future__ import annotations
@@ -11,8 +17,9 @@ import hashlib
 import secrets
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vanllm_commons.errors import VanLLMError
@@ -27,6 +34,35 @@ class TenantNotFoundError(VanLLMError):
     """Raised when a tenant does not exist."""
 
     code = "tenant_not_found"
+
+
+class ApiKeyNotFoundError(VanLLMError):
+    """Raised when an API key does not exist for the tenant."""
+
+    code = "api_key_not_found"
+
+
+# The scope fields an update may change.
+_SCOPE_FIELDS = frozenset(
+    {"name", "allowed_models", "requests_per_minute", "tokens_per_minute", "expires_at"}
+)
+
+
+def _future_expiry(expires_at: datetime | None) -> datetime | None:
+    """Return an expiry in UTC, refusing one that has already passed.
+
+    Stored in UTC so that comparisons agree on every database, including
+    SQLite, which keeps no offset.
+    """
+
+    if expires_at is None:
+        return None
+    if expires_at.tzinfo is None:
+        raise VanLLMError("expires_at needs a timezone", code="invalid_expiry")
+    expires_at = expires_at.astimezone(UTC)
+    if expires_at <= datetime.now(UTC):
+        raise VanLLMError("expires_at must be in the future", code="invalid_expiry")
+    return expires_at
 
 
 class TenantService:
@@ -108,11 +144,25 @@ class TenantService:
         _log.info("tenant_status_updated", tenant_id=tenant_id, status=status.value)
         return tenant
 
-    async def create_api_key(self, tenant_id: str) -> tuple[ApiKey, str]:
-        """Provision a new API key for a tenant.
+    async def create_api_key(
+        self,
+        tenant_id: str,
+        *,
+        name: str | None = None,
+        allowed_models: list[str] | None = None,
+        requests_per_minute: int = 0,
+        tokens_per_minute: int = 0,
+        expires_at: datetime | None = None,
+    ) -> tuple[ApiKey, str]:
+        """Provision a new API key for a tenant, optionally scoped.
 
         Args:
             tenant_id: The tenant to provision a key for.
+            name: A label to tell keys apart.
+            allowed_models: Models the key may use; empty allows all.
+            requests_per_minute: Per key limit within the tenant's, 0 for none.
+            tokens_per_minute: Per key limit within the tenant's, 0 for none.
+            expires_at: When the key stops working, None for never.
 
         Returns:
             A tuple of the stored key row and the plaintext key. The plaintext is
@@ -125,11 +175,105 @@ class TenantService:
             id=uuid.uuid4(),
             tenant_id=tenant_id,
             key_hash=self._hash_key(raw_key),
+            name=name,
+            allowed_models=list(dict.fromkeys(allowed_models or [])),
+            requests_per_minute=requests_per_minute,
+            tokens_per_minute=tokens_per_minute,
+            expires_at=_future_expiry(expires_at),
         )
         self._session.add(key)
         await self._session.flush()
-        _log.info("api_key_created", tenant_id=tenant_id, key_id=str(key.id))
+        _log.info(
+            "api_key_created",
+            tenant_id=tenant_id,
+            key_id=str(key.id),
+            scoped=key.is_scoped(),
+        )
         return key, raw_key
+
+    async def list_api_keys(self, tenant_id: str) -> list[ApiKey]:
+        """Return a tenant's keys, revoked ones included, oldest first.
+
+        Args:
+            tenant_id: The owning tenant.
+
+        Returns:
+            The key rows.
+        """
+
+        await self.get_tenant(tenant_id)
+        stmt = (
+            select(ApiKey)
+            .where(ApiKey.tenant_id == tenant_id)
+            .order_by(ApiKey.created_at, ApiKey.id)
+        )
+        return list((await self._session.execute(stmt)).scalars().all())
+
+    async def get_api_key(self, tenant_id: str, key_id: uuid.UUID) -> ApiKey:
+        """Return one of a tenant's keys.
+
+        Args:
+            tenant_id: The owning tenant.
+            key_id: The key to look up.
+
+        Returns:
+            The key row.
+
+        Raises:
+            ApiKeyNotFoundError: If the key does not exist for the tenant.
+        """
+
+        key = await self._session.get(ApiKey, key_id)
+        if key is None or key.tenant_id != tenant_id:
+            raise ApiKeyNotFoundError("api key not found")
+        return key
+
+    async def update_api_key(
+        self, tenant_id: str, key_id: uuid.UUID, changes: dict[str, Any]
+    ) -> ApiKey:
+        """Change a key's scope. Takes effect on the key's next request.
+
+        Args:
+            tenant_id: The owning tenant.
+            key_id: The key to change.
+            changes: New values for scope fields; fields not present are
+                unchanged. An expires_at of None removes the expiry.
+
+        Returns:
+            The updated key row.
+
+        Raises:
+            ApiKeyNotFoundError: If the key does not exist for the tenant.
+            VanLLMError: If the key is revoked, or a change is not valid.
+        """
+
+        unknown = set(changes) - _SCOPE_FIELDS
+        if unknown:
+            raise VanLLMError(
+                f"not scope fields: {', '.join(sorted(unknown))}", code="invalid_scope"
+            )
+        key = await self.get_api_key(tenant_id, key_id)
+        if key.revoked_at is not None:
+            raise VanLLMError("a revoked key cannot be changed", code="api_key_revoked")
+        changes = dict(changes)
+        if "expires_at" in changes:
+            changes["expires_at"] = _future_expiry(changes["expires_at"])
+        if "allowed_models" in changes:
+            changes["allowed_models"] = list(dict.fromkeys(changes["allowed_models"] or []))
+        for field in ("requests_per_minute", "tokens_per_minute"):
+            if field in changes and changes[field] is None:
+                changes[field] = 0
+        for field, value in changes.items():
+            setattr(key, field, value)
+        await self._session.flush()
+        _log.info(
+            "api_key_updated",
+            tenant_id=tenant_id,
+            key_id=str(key_id),
+            fields=sorted(changes),
+            scoped=key.is_scoped(),
+        )
+        return key
 
     async def revoke_api_key(self, tenant_id: str, key_id: uuid.UUID) -> None:
         """Revoke an API key by stamping its revocation timestamp.
@@ -139,66 +283,82 @@ class TenantService:
             key_id: The key to revoke.
 
         Raises:
-            VanLLMError: If the key does not exist for the tenant.
+            ApiKeyNotFoundError: If the key does not exist for the tenant.
         """
 
-        key = await self._session.get(ApiKey, key_id)
-        if key is None or key.tenant_id != tenant_id:
-            raise VanLLMError("api key not found", code="api_key_not_found")
+        key = await self.get_api_key(tenant_id, key_id)
         key.revoked_at = datetime.now(UTC)
         await self._session.flush()
         _log.info("api_key_revoked", tenant_id=tenant_id, key_id=str(key_id))
 
-    async def verify_key_hash(self, *, tenant_id: str, key_hash: str) -> bool:
-        """Verify a presented key hash against active keys for a tenant.
+    async def verify_key_hash(
+        self, *, tenant_id: str, key_hash: str, enforces_scopes: bool = False
+    ) -> ApiKey | None:
+        """Verify a presented key hash against a tenant's keys.
 
         Args:
             tenant_id: The tenant the key claims to belong to.
             key_hash: The peppered hash presented by the gateway.
+            enforces_scopes: Whether the caller enforces key scopes.
 
         Returns:
-            True when an unrevoked key matches and its tenant is active, False
-            otherwise. Suspending a tenant therefore cuts off all of its keys.
+            The key when it is usable (see _usable_key), None otherwise.
+            Suspending a tenant therefore cuts off all of its keys.
+        """
+
+        return await self._usable_key(key_hash, enforces_scopes, tenant_id=tenant_id)
+
+    async def resolve_key_hash(
+        self, key_hash: str, *, enforces_scopes: bool = False
+    ) -> ApiKey | None:
+        """Return a usable key from its hash alone, with its tenant and scope.
+
+        Lets callers authenticate with only a key, as OpenAI SDKs do.
+
+        Args:
+            key_hash: The peppered hash presented by the gateway.
+            enforces_scopes: Whether the caller enforces key scopes.
+
+        Returns:
+            The key when it is usable (see _usable_key), None otherwise.
+        """
+
+        return await self._usable_key(key_hash, enforces_scopes)
+
+    async def _usable_key(
+        self, key_hash: str, enforces_scopes: bool, *, tenant_id: str | None = None
+    ) -> ApiKey | None:
+        """Find the one key a hash identifies, if it may be used.
+
+        A key is usable when it is not revoked, has not expired, its tenant is
+        active, and, if it is scoped, the caller enforces scopes. Keys are 256
+        bit random, so a hash identifies at most one key; if two keys ever
+        shared a hash, which was meant would be unknowable, so neither is used.
         """
 
         stmt = (
             select(ApiKey)
             .join(Tenant, Tenant.id == ApiKey.tenant_id)
             .where(
-                ApiKey.tenant_id == tenant_id,
                 ApiKey.key_hash == key_hash,
                 ApiKey.revoked_at.is_(None),
-                Tenant.status == TenantStatus.ACTIVE,
-            )
-        )
-        result = await self._session.execute(stmt)
-        return result.scalar_one_or_none() is not None
-
-    async def resolve_key_hash(self, key_hash: str) -> str | None:
-        """Return the tenant an API key belongs to, from the key alone.
-
-        Lets callers authenticate with only a key, as OpenAI SDKs do. Keys are
-        256 bit random, so a hash identifies at most one key; if two keys ever
-        shared a hash, which tenant was meant would be unknowable, so neither
-        resolves.
-
-        Args:
-            key_hash: The peppered hash presented by the gateway.
-
-        Returns:
-            The tenant id when exactly one unrevoked key of an active tenant
-            matches, None otherwise.
-        """
-
-        stmt = (
-            select(ApiKey.tenant_id)
-            .join(Tenant, Tenant.id == ApiKey.tenant_id)
-            .where(
-                ApiKey.key_hash == key_hash,
-                ApiKey.revoked_at.is_(None),
+                or_(ApiKey.expires_at.is_(None), ApiKey.expires_at > datetime.now(UTC)),
                 Tenant.status == TenantStatus.ACTIVE,
             )
             .limit(2)
         )
-        tenants = (await self._session.execute(stmt)).scalars().all()
-        return tenants[0] if len(tenants) == 1 else None
+        if tenant_id is not None:
+            stmt = stmt.where(ApiKey.tenant_id == tenant_id)
+        keys = (await self._session.execute(stmt)).scalars().all()
+        if len(keys) != 1:
+            return None
+        key = keys[0]
+        if key.is_scoped() and not enforces_scopes:
+            _log.warning(
+                "scoped_key_refused",
+                tenant_id=key.tenant_id,
+                key_id=str(key.id),
+                reason="the caller does not enforce key scopes",
+            )
+            return None
+        return key

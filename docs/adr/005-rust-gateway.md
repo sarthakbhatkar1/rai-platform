@@ -133,11 +133,52 @@ problem found late in a reply stops it part way, and the caller waits for a
 window to fill before seeing the first text. A smaller window shows text
 sooner at the cost of more scans, each with less to go on.
 
+### Milestone 4: scoped keys
+
+An API key can be narrower than its tenant:
+
+- `allowed_models`: the models it may use, checked after the policy's
+  default model is filled in, so a request that names no model is checked
+  too. A refused request gets 403 `model_not_allowed` (the OpenAI SDK raises
+  `PermissionDeniedError`) and uses up no rate limit.
+- `requests_per_minute` and `tokens_per_minute`: its own limits, charged
+  before and in addition to the tenant's, under their own Redis keys
+  (`vanllm:ratelimit:key:{rpm,tpm}:{key_id}`). A key over its own limit does
+  not use up its tenant's.
+- `expires_at`: after it, the key stops verifying.
+- `name`: a label to tell keys apart.
+
+Admins set these when creating a key, change them with `PATCH
+/v1/tenants/{tenant_id}/keys/{key_id}`, and list a tenant's keys with `GET
+/v1/tenants/{tenant_id}/keys`. A key created without a body has no scope and
+behaves exactly as keys did before.
+
+Management enforces expiry itself. The gateway enforces the rest, from the
+scope management returns with every verify or resolve, so a change applies on
+the key's next request; there is no key cache yet.
+
+Only the Rust gateway enforces scopes. Rather than add the same checks to the
+Python gateway, which this ADR retires, management makes it fail closed: a
+scoped key is only valid when the caller sends `enforces_scopes: true`. The
+Rust gateway always does; the Python gateway never does, so it refuses scoped
+keys and cannot be used to get around them. Keys whose only scope is an
+expiry or a name stay valid for both.
+
+Rollout: deploy management first. A management without scoped keys rejects
+the new `enforces_scopes` field, so a newer Rust gateway in front of it would
+answer every request 503 `auth_unavailable`. Going the other way is safe: a
+Rust gateway reading an answer with no `key` field treats the key as having no
+scope, which is all an older management can have.
+
+Budgets (spend limits per key) are left to usage tracking, since they need
+real token counts from replies, streamed ones included, not estimates.
+
 ### Later milestones
 
-In rough order: scoped keys with budgets, routing with retries and fallbacks, usage and cost tracking from real
-token counts, an in-gateway key cache (threat model G10), request size limits
-(G12), and TLS between services (G2).
+In rough order: usage and cost tracking from real token counts (and budgets
+per key with it), routing with retries and fallbacks, an in-gateway key cache
+(threat model G10), request size limits (G12), and TLS between services
+(G2).
 
 ### Libraries
 
@@ -197,7 +238,9 @@ Positive:
 Negative:
 
 - Two gateways exist until the switch. Any behaviour change during that time
-  must be made in both, and the smoke test is what keeps them in step.
+  must be made in both, and the smoke test is what keeps them in step. New
+  features the Python gateway cannot honour must make it refuse the request
+  rather than ignore the feature, as scoped keys do.
 - Contributors need Rust as well as Python.
 - The policy schema is defined twice: in pydantic and in Rust serde types. The
   Rust types reject unknown fields, so a field added in Python without the Rust

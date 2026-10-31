@@ -30,6 +30,21 @@ with the text before it (`GATEWAY_STREAM_CONTEXT_CHARS`), so PII is redacted
 even when it arrives split across events. A window that is blocked ends the
 stream, and the SDK raises `openai.APIError`. See `src/streaming.rs`.
 
+API keys can be scoped to some models and given their own rate limits, within
+their tenant's:
+
+```bash
+curl -X POST http://localhost:8003/v1/tenants/acme/keys \
+  -H "Authorization: Bearer $MANAGEMENT_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "ci", "allowed_models": ["gpt-4o-mini"], "requests_per_minute": 60}'
+```
+
+Another model raises `openai.PermissionDeniedError` (code
+`model_not_allowed`), and going over the key's limit raises
+`openai.RateLimitError`. Only this gateway enforces scopes, so the Python
+gateway refuses scoped keys. See ADR 005, milestone 4.
+
 ## Layout
 
 | Path | What it does |

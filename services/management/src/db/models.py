@@ -74,7 +74,13 @@ class Tenant(Base):
 
 
 class ApiKey(Base):
-    """A hashed API key belonging to a tenant."""
+    """A hashed API key belonging to a tenant.
+
+    A key may be scoped: limited to some models, given its own rate limits
+    within the tenant's, or set to expire. Management enforces the expiry; the
+    gateway enforces the rest, so scoped keys are only valid for gateways that
+    say they enforce scopes.
+    """
 
     __tablename__ = "api_keys"
 
@@ -85,12 +91,28 @@ class ApiKey(Base):
         String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
     )
     key_hash: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Empty means every model the tenant can use.
+    allowed_models: Mapped[list] = mapped_column(_JSON, nullable=False, default=list)
+    # Zero means no limit beyond the tenant's.
+    requests_per_minute: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    tokens_per_minute: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
     revoked_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+
+    def is_scoped(self) -> bool:
+        """Whether the gateway has limits to enforce for this key."""
+
+        return bool(self.allowed_models) or self.requests_per_minute > 0 or (
+            self.tokens_per_minute > 0
+        )
 
 
 class PolicyVersion(Base):

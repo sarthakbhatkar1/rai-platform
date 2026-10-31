@@ -112,8 +112,16 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OpenAIError"
+        "403":
+          description: >
+            The API key may not use the requested model (code
+            model_not_allowed).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
         "429":
-          description: Tenant rate limit exceeded
+          description: The tenant's or the API key's rate limit is exceeded
           headers:
             Retry-After:
               schema:
@@ -234,13 +242,15 @@ components:
     TenantMismatch:
       description: >
         The body tenant_id differs from the tenant the API key was verified for
-        (the x-vanllm-tenant header). Error code tenant_mismatch.
+        (the x-vanllm-tenant header), error code tenant_mismatch; or, on the
+        Rust gateway, the API key may not use the model, error code
+        model_not_allowed.
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
     RateLimited:
-      description: Tenant rate limit exceeded
+      description: The tenant's or, on the Rust gateway, the API key's rate limit is exceeded
       headers:
         Retry-After:
           schema:

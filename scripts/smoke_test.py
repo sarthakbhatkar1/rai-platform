@@ -12,7 +12,9 @@ output redaction). Without it, those checks are skipped.
 
 Pass --openai to also drive the gateway's OpenAI compatible endpoint with the
 official OpenAI Python SDK (pip install openai), changing only its base URL.
-Only the Rust gateway (services/gateway-rs) has that endpoint.
+Only the Rust gateway (services/gateway-rs) has that endpoint, and only it
+enforces scoped keys, so --openai also checks a scoped key's limits; without
+it, the check is that a scoped key is refused.
 
 Creates its own uniquely named tenant, so it never touches existing data.
 Exits non zero if any check fails.
@@ -140,6 +142,7 @@ class Smoke:
         self.guardrails()
         if self.args.openai:
             self.openai_sdk()
+        self.scoped_keys()
         self.audit()
         self.policy_reload()
         self.suspension()
@@ -423,6 +426,63 @@ class Smoke:
             "OpenAI SDK: a blocked streamed request raises BadRequestError",
             code == "content_policy_violation",
             f"code {code}",
+        )
+
+    def scoped_keys(self) -> None:
+        """A key limited to one model and two requests a minute."""
+
+        r = self.management.post(
+            f"/v1/tenants/{self.tenant}/keys",
+            json={"name": "smoke", "allowed_models": ["mock-model"], "requests_per_minute": 2},
+            headers=self.admin,
+        )
+        self.check("scoped key created", r.status_code == 201, r.text[:200])
+        if r.status_code != 201:
+            return
+        key = r.json()["api_key"]
+
+        if not self.args.openai:
+            # The Python gateway does not enforce key scopes, so management
+            # must not let it accept a scoped key.
+            r = self.chat("hello", tenant=self.tenant, key=key)
+            self.check(
+                "a gateway that does not enforce key scopes refuses a scoped key",
+                r.status_code == 401,
+                f"status {r.status_code}",
+            )
+            return
+
+        import openai  # noqa: PLC0415 - only needed with --openai
+
+        client = self.openai_client(api_key=key)
+
+        def ask(model: str) -> str:
+            """The outcome of one request: ok, or the error code."""
+
+            try:
+                client.chat.completions.create(
+                    model=model, messages=[{"role": "user", "content": "hello"}]
+                )
+            except openai.APIStatusError as exc:
+                return f"{type(exc).__name__} {exc.code}"
+            return "ok"
+
+        # The refused request is checked before the limits, so it uses none.
+        outcomes = [ask("mock-model"), ask("gpt-4o"), ask("mock-model"), ask("mock-model")]
+        self.check(
+            "OpenAI SDK: a scoped key can use its model",
+            outcomes[0] == "ok" and outcomes[2] == "ok",
+            str(outcomes),
+        )
+        self.check(
+            "OpenAI SDK: a scoped key using another model raises PermissionDeniedError",
+            outcomes[1] == "PermissionDeniedError model_not_allowed",
+            outcomes[1],
+        )
+        self.check(
+            "OpenAI SDK: a scoped key over its own rate limit raises RateLimitError",
+            outcomes[3].startswith("RateLimitError"),
+            outcomes[3],
         )
 
     def summary(self) -> int:

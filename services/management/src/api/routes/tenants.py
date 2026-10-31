@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
@@ -9,16 +10,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.auth import ADMIN, SERVICE
 from src.api.schemas import (
+    ApiKeyResponse,
+    CreateApiKeyRequest,
     CreateApiKeyResponse,
     CreateTenantRequest,
+    KeyScope,
     ResolveKeyRequest,
     ResolveKeyResponse,
     TenantResponse,
+    UpdateApiKeyRequest,
     UpdateTenantRequest,
     VerifyKeyRequest,
     VerifyKeyResponse,
 )
-from src.db.models import TenantStatus
+from src.db.models import ApiKey, TenantStatus
 from src.db.session import get_session
 from src.services.tenant_service import TenantService
 
@@ -87,6 +92,34 @@ async def update_tenant(
     )
 
 
+def _key_fields(key: ApiKey) -> dict[str, Any]:
+    """The fields of an API key response, from a key row."""
+
+    return {
+        "key_id": key.id,
+        "name": key.name,
+        "allowed_models": key.allowed_models,
+        "requests_per_minute": key.requests_per_minute,
+        "tokens_per_minute": key.tokens_per_minute,
+        "created_at": key.created_at,
+        "expires_at": key.expires_at,
+        "revoked_at": key.revoked_at,
+    }
+
+
+def _scope(key: ApiKey | None) -> KeyScope | None:
+    """What the gateway must enforce for a valid key."""
+
+    if key is None:
+        return None
+    return KeyScope(
+        key_id=key.id,
+        allowed_models=key.allowed_models,
+        requests_per_minute=key.requests_per_minute,
+        tokens_per_minute=key.tokens_per_minute,
+    )
+
+
 @router.post(
     "/v1/tenants/{tenant_id}/keys",
     response_model=CreateApiKeyResponse,
@@ -96,12 +129,52 @@ async def update_tenant(
 async def create_api_key(
     request: Request,
     tenant_id: str,
+    body: CreateApiKeyRequest | None = None,
     session: AsyncSession = Depends(get_session, scope="function"),
 ) -> CreateApiKeyResponse:
-    """Provision a new API key, returning the plaintext exactly once."""
+    """Provision a new API key, optionally scoped, returning the plaintext once."""
 
-    key, raw = await _service(request, session).create_api_key(tenant_id)
-    return CreateApiKeyResponse(key_id=key.id, api_key=raw)
+    scope = body or CreateApiKeyRequest()
+    key, raw = await _service(request, session).create_api_key(
+        tenant_id, **scope.model_dump()
+    )
+    return CreateApiKeyResponse(**_key_fields(key), api_key=raw)
+
+
+@router.get(
+    "/v1/tenants/{tenant_id}/keys",
+    response_model=list[ApiKeyResponse],
+    dependencies=ADMIN,
+)
+async def list_api_keys(
+    request: Request,
+    tenant_id: str,
+    session: AsyncSession = Depends(get_session, scope="function"),
+) -> list[ApiKeyResponse]:
+    """List a tenant's keys and their scopes, revoked ones included."""
+
+    keys = await _service(request, session).list_api_keys(tenant_id)
+    return [ApiKeyResponse(**_key_fields(key)) for key in keys]
+
+
+@router.patch(
+    "/v1/tenants/{tenant_id}/keys/{key_id}",
+    response_model=ApiKeyResponse,
+    dependencies=ADMIN,
+)
+async def update_api_key(
+    request: Request,
+    tenant_id: str,
+    key_id: UUID,
+    body: UpdateApiKeyRequest,
+    session: AsyncSession = Depends(get_session, scope="function"),
+) -> ApiKeyResponse:
+    """Change a key's scope. Fields left out of the body are unchanged."""
+
+    key = await _service(request, session).update_api_key(
+        tenant_id, key_id, body.model_dump(exclude_unset=True)
+    )
+    return ApiKeyResponse(**_key_fields(key))
 
 
 @router.delete("/v1/tenants/{tenant_id}/keys/{key_id}", status_code=204, dependencies=ADMIN)
@@ -124,10 +197,10 @@ async def verify_key(
 ) -> VerifyKeyResponse:
     """Verify a hashed API key for the gateway authentication middleware."""
 
-    valid = await _service(request, session).verify_key_hash(
-        tenant_id=body.tenant_id, key_hash=body.key_hash
+    key = await _service(request, session).verify_key_hash(
+        tenant_id=body.tenant_id, key_hash=body.key_hash, enforces_scopes=body.enforces_scopes
     )
-    return VerifyKeyResponse(valid=valid)
+    return VerifyKeyResponse(valid=key is not None, key=_scope(key))
 
 
 @router.post("/v1/auth/resolve", response_model=ResolveKeyResponse, dependencies=SERVICE)
@@ -138,5 +211,11 @@ async def resolve_key(
 ) -> ResolveKeyResponse:
     """Find the tenant of a hashed API key, for callers that send only a key."""
 
-    tenant_id = await _service(request, session).resolve_key_hash(body.key_hash)
-    return ResolveKeyResponse(valid=tenant_id is not None, tenant_id=tenant_id)
+    key = await _service(request, session).resolve_key_hash(
+        body.key_hash, enforces_scopes=body.enforces_scopes
+    )
+    return ResolveKeyResponse(
+        valid=key is not None,
+        tenant_id=key.tenant_id if key is not None else None,
+        key=_scope(key),
+    )

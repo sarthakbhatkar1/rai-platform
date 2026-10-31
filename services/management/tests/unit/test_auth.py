@@ -2,52 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-
-import httpx
 import pytest
 from fastapi.routing import APIRoute
 from prometheus_client import REGISTRY
 
 from src.api.auth import require_admin, require_service
-from src.config import ManagementSettings
-from src.db.session import dispose_engine, init_engine
 from src.main import _build_app
 
 _ADMIN = {"authorization": "Bearer admin-secret"}
 _SERVICE = {"authorization": "Bearer service-secret"}
-
-
-class _NullPublisher:
-    async def publish_policy_invalidation(self, tenant_id: str, *, version: int) -> None:
-        return None
-
-
-def _settings(**overrides) -> ManagementSettings:
-    values = {
-        "admin_token": "admin-secret",
-        "service_token": "service-secret",
-        "api_key_pepper": "pepper",
-        "tracing_enabled": False,
-    }
-    values.update(overrides)
-    return ManagementSettings(**values)
-
-
-@pytest.fixture
-async def client(db_url, session_factory) -> AsyncIterator[httpx.AsyncClient]:
-    """An HTTP client over the real app, backed by the test database."""
-
-    settings = _settings(database_url=db_url)
-    app = _build_app(settings)
-    app.state.settings = settings
-    app.state.event_publisher = _NullPublisher()
-    init_engine(db_url, pool_size=2, max_overflow=0)
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    ) as http:
-        yield http
-    await dispose_engine()
 
 
 def _api_routes(routes) -> list[APIRoute]:
@@ -66,10 +29,10 @@ def _api_routes(routes) -> list[APIRoute]:
     return found
 
 
-def test_every_route_except_health_requires_a_role() -> None:
+def test_every_route_except_health_requires_a_role(make_settings) -> None:
     """A route added without an auth dependency would be open to anyone."""
 
-    app = _build_app(_settings())
+    app = _build_app(make_settings())
     public = {"/health/live", "/health/ready", "/health/startup", "/metrics"}
     routes = [r for r in _api_routes(app.routes) if r.path not in public]
     # Guard against this test passing vacuously if route discovery breaks.
@@ -118,19 +81,19 @@ async def test_admin_and_service_tokens_reach_their_routes(client) -> None:
         "/v1/auth/verify", json={"tenant_id": "t1", "key_hash": "x"}, headers=_SERVICE
     )
     assert verify.status_code == 200
-    assert verify.json() == {"valid": False}
+    assert verify.json() == {"valid": False, "key": None}
 
     resolve = await client.post("/v1/auth/resolve", json={"key_hash": "x"}, headers=_SERVICE)
     assert resolve.status_code == 200
-    assert resolve.json() == {"valid": False, "tenant_id": None}
+    assert resolve.json() == {"valid": False, "tenant_id": None, "key": None}
 
     # Auth passes; the tenant simply has no policy yet.
     policy = await client.get("/v1/tenants/t1/policy", headers=_SERVICE)
     assert policy.status_code == 404
 
 
-async def test_startup_refuses_to_run_without_tokens() -> None:
-    app = _build_app(_settings(admin_token="", service_token=""))
+async def test_startup_refuses_to_run_without_tokens(make_settings) -> None:
+    app = _build_app(make_settings(admin_token="", service_token=""))
     with pytest.raises(RuntimeError, match="MANAGEMENT_ADMIN_TOKEN"):
         async with app.router.lifespan_context(app):
             pass

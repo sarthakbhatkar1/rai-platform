@@ -17,13 +17,18 @@ async def test_suspended_tenant_keys_stop_verifying(session) -> None:
     _key, raw = await service.create_api_key("t1")
     key_hash = service._hash_key(raw)
 
-    assert await service.verify_key_hash(tenant_id="t1", key_hash=key_hash) is True
+    assert await service.verify_key_hash(tenant_id="t1", key_hash=key_hash) is not None
 
     await service.update_status("t1", status=TenantStatus.SUSPENDED)
-    assert await service.verify_key_hash(tenant_id="t1", key_hash=key_hash) is False
+    assert await service.verify_key_hash(tenant_id="t1", key_hash=key_hash) is None
 
     await service.update_status("t1", status=TenantStatus.ACTIVE)
-    assert await service.verify_key_hash(tenant_id="t1", key_hash=key_hash) is True
+    assert await service.verify_key_hash(tenant_id="t1", key_hash=key_hash) is not None
+
+
+async def _tenant_of(service: TenantService, key_hash: str) -> str | None:
+    key = await service.resolve_key_hash(key_hash)
+    return key.tenant_id if key is not None else None
 
 
 async def test_a_key_resolves_to_its_tenant_until_revoked_or_suspended(session) -> None:
@@ -36,17 +41,17 @@ async def test_a_key_resolves_to_its_tenant_until_revoked_or_suspended(session) 
     _other, other_raw = await service.create_api_key("t2")
     key_hash = service._hash_key(raw)
 
-    assert await service.resolve_key_hash(key_hash) == "t1"
-    assert await service.resolve_key_hash(service._hash_key(other_raw)) == "t2"
-    assert await service.resolve_key_hash(service._hash_key("van_unknown")) is None
+    assert await _tenant_of(service, key_hash) == "t1"
+    assert await _tenant_of(service, service._hash_key(other_raw)) == "t2"
+    assert await _tenant_of(service, service._hash_key("van_unknown")) is None
 
     await service.update_status("t1", status=TenantStatus.SUSPENDED)
-    assert await service.resolve_key_hash(key_hash) is None
+    assert await _tenant_of(service, key_hash) is None
     await service.update_status("t1", status=TenantStatus.ACTIVE)
-    assert await service.resolve_key_hash(key_hash) == "t1"
+    assert await _tenant_of(service, key_hash) == "t1"
 
     await service.revoke_api_key("t1", key.id)
-    assert await service.resolve_key_hash(key_hash) is None
+    assert await _tenant_of(service, key_hash) is None
 
 
 class _RefetchingPublisher:

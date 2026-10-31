@@ -1,7 +1,8 @@
 //! HTTP surface: routes, authentication, and health probes.
 //!
 //! Handlers hold no business logic. They validate and normalize the request,
-//! enforce the tenant's limits, and hand the turn to the orchestrator.
+//! enforce the tenant's and the API key's limits, and hand the turn to the
+//! orchestrator.
 //!
 //! Two APIs share the same pipeline. `/v1/chat` and `/v1/complete` are the
 //! VanLLM API, identical to the Python gateway's. `/v1/chat/completions` is
@@ -31,13 +32,13 @@ use uuid::Uuid;
 
 use crate::clients::guardrail::Verdict;
 use crate::clients::llm::{Message, Passthrough, message_text};
-use crate::clients::management::ManagementClient;
+use crate::clients::management::{KeyScope, ManagementClient, VerifiedKey};
 use crate::error::{GatewayError, error_response, openai_error_response};
 use crate::metrics::{self, AUTH_FAILURES};
 use crate::orchestrator::{self, ChatResponse, Dependencies, StreamTurn, TurnRequest, VanllmMeta};
 use crate::policy::TenantPolicy;
 use crate::policy_cache::PolicyCache;
-use crate::rate_limiter::{RateLimiter, estimated_tokens};
+use crate::rate_limiter::{RateLimiter, Subject, estimated_tokens};
 
 /// Everything a request handler needs, shared across requests.
 pub struct AppState {
@@ -64,9 +65,9 @@ const OPENAI_CHAT_PATH: &str = "/v1/chat/completions";
 /// Optional header tying an OpenAI request to a conversation in the audit log.
 const CONVERSATION_HEADER: &str = "x-vanllm-conversation-id";
 
-/// The tenant whose API key the auth middleware verified.
+/// The API key the auth middleware verified: its tenant and scope.
 #[derive(Clone, Debug)]
-struct AuthenticatedTenant(String);
+struct AuthenticatedKey(VerifiedKey);
 
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
@@ -139,18 +140,12 @@ async fn authenticate(
     let key_hash = hash_api_key(raw_key, &state.api_key_pepper);
     let claimed = header_value(headers, TENANT_HEADER).map(str::to_owned);
     let verified = match claimed {
-        Some(tenant_id) => state
-            .management
-            .verify_api_key(&tenant_id, &key_hash)
-            .await
-            .map(|valid| valid.then_some(tenant_id)),
+        Some(tenant_id) => state.management.verify_api_key(&tenant_id, &key_hash).await,
         None => state.management.resolve_api_key(&key_hash).await,
     };
     match verified {
-        Ok(Some(tenant_id)) => {
-            request
-                .extensions_mut()
-                .insert(AuthenticatedTenant(tenant_id));
+        Ok(Some(key)) => {
+            request.extensions_mut().insert(AuthenticatedKey(key));
             next.run(request).await
         }
         Ok(None) => {
@@ -212,7 +207,7 @@ fn parse<T: DeserializeOwned>(body: &Bytes) -> Result<T, GatewayError> {
 /// but it is never trusted on its own: only the tenant the key was verified
 /// for may have its policy and limits applied.
 fn authenticated_tenant(
-    verified: &AuthenticatedTenant,
+    verified: &AuthenticatedKey,
     claimed: &str,
 ) -> Result<String, GatewayError> {
     if claimed.is_empty() {
@@ -220,19 +215,19 @@ fn authenticated_tenant(
             message: "tenant_id must not be empty".into(),
         });
     }
-    if claimed != verified.0 {
+    if claimed != verified.0.tenant_id {
         AUTH_FAILURES.with_label_values(&["tenant_mismatch"]).inc();
         return Err(GatewayError::Forbidden {
             code: "tenant_mismatch",
             message: "tenant_id in the request body does not match the authenticated tenant".into(),
         });
     }
-    Ok(verified.0.clone())
+    Ok(verified.0.tenant_id.clone())
 }
 
 async fn chat(
     State(state): State<Arc<AppState>>,
-    Extension(tenant): Extension<AuthenticatedTenant>,
+    Extension(key): Extension<AuthenticatedKey>,
     body: Bytes,
 ) -> Result<Json<ChatResponse>, GatewayError> {
     let body: ChatRequest = parse(&body)?;
@@ -242,25 +237,25 @@ async fn chat(
         });
     }
     let turn = TurnRequest {
-        tenant_id: authenticated_tenant(&tenant, &body.tenant_id)?,
+        tenant_id: authenticated_tenant(&key, &body.tenant_id)?,
         conversation_id: Some(body.conversation_id),
         turn_id: body.turn_id,
         messages: body.messages,
         model: body.model.unwrap_or_default(),
         passthrough: None,
     };
-    handle_turn(&state, turn).await.map(Json)
+    handle_turn(&state, turn, &key.0.scope).await.map(Json)
 }
 
 /// A raw prompt, wrapped as one user message so it takes the same path.
 async fn complete(
     State(state): State<Arc<AppState>>,
-    Extension(tenant): Extension<AuthenticatedTenant>,
+    Extension(key): Extension<AuthenticatedKey>,
     body: Bytes,
 ) -> Result<Json<ChatResponse>, GatewayError> {
     let body: CompleteRequest = parse(&body)?;
     let turn = TurnRequest {
-        tenant_id: authenticated_tenant(&tenant, &body.tenant_id)?,
+        tenant_id: authenticated_tenant(&key, &body.tenant_id)?,
         conversation_id: Some(body.conversation_id),
         turn_id: body.turn_id,
         messages: vec![Message {
@@ -270,18 +265,18 @@ async fn complete(
         model: body.model.unwrap_or_default(),
         passthrough: None,
     };
-    handle_turn(&state, turn).await.map(Json)
+    handle_turn(&state, turn, &key.0.scope).await.map(Json)
 }
 
 /// OpenAI compatible chat completions. Every request field is forwarded to
 /// the model; only messages a guardrail redacted are rewritten.
 async fn chat_completions(
     State(state): State<Arc<AppState>>,
-    Extension(tenant): Extension<AuthenticatedTenant>,
+    Extension(key): Extension<AuthenticatedKey>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    match openai_turn(&state, tenant, &headers, &body).await {
+    match openai_turn(&state, key.0, &headers, &body).await {
         Ok(OpenAiReply::Complete(response)) => openai_response(response),
         Ok(OpenAiReply::Stream(StreamTurn::Blocked(response))) => openai_response(response),
         Ok(OpenAiReply::Stream(StreamTurn::Streaming { meta, events })) => {
@@ -304,7 +299,7 @@ enum OpenAiReply {
 
 async fn openai_turn(
     state: &AppState,
-    tenant: AuthenticatedTenant,
+    key: VerifiedKey,
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Result<OpenAiReply, GatewayError> {
@@ -344,7 +339,7 @@ async fn openai_turn(
         })
         .transpose()?;
     let turn = TurnRequest {
-        tenant_id: tenant.0,
+        tenant_id: key.tenant_id,
         conversation_id,
         turn_id: Uuid::new_v4(),
         messages: scanned,
@@ -352,7 +347,7 @@ async fn openai_turn(
         passthrough: Some(Passthrough { params, messages }),
     };
     let mut turn = turn;
-    let policy = prepare_turn(state, &mut turn).await?;
+    let policy = prepare_turn(state, &mut turn, &key.scope).await?;
     if turn.streams() {
         let streamed = orchestrator::execute_stream(&state.deps, turn, policy).await?;
         Ok(OpenAiReply::Stream(streamed))
@@ -420,35 +415,63 @@ fn set_vanllm_headers(http: &mut Response, meta: &VanllmMeta) {
     set("x-vanllm-scan-latency-ms", meta.scan_latency_ms.to_string());
 }
 
-/// Resolve the policy, charge the rate limits, and run the turn.
+/// Resolve the policy, check the key's scope, charge the rate limits, and
+/// run the turn.
 async fn handle_turn(
     state: &AppState,
     mut turn: TurnRequest,
+    scope: &KeyScope,
 ) -> Result<ChatResponse, GatewayError> {
-    let policy = prepare_turn(state, &mut turn).await?;
+    let policy = prepare_turn(state, &mut turn, scope).await?;
     orchestrator::execute(&state.deps, turn, &policy).await
 }
 
-/// Resolve the tenant's policy, charge its rate limits, and fill in the
-/// policy's default model when the request names none.
+/// Resolve the tenant's policy, fill in its default model when the request
+/// names none, check the key may use that model, and charge the key's and
+/// the tenant's rate limits.
+///
+/// The model is checked first, so a refused request uses up no limit. The
+/// key's limits are charged before the tenant's, so a key over its own limit
+/// does not use up its tenant's.
 async fn prepare_turn(
     state: &AppState,
     turn: &mut TurnRequest,
+    scope: &KeyScope,
 ) -> Result<Arc<TenantPolicy>, GatewayError> {
     let policy = state.policy_cache.get(&turn.tenant_id).await?;
-    let limits = &policy.rate_limit;
-    state
-        .rate_limiter
-        .check_request(&turn.tenant_id, limits.requests_per_minute)
-        .await?;
-    let tokens = estimated_tokens(turn.messages.iter().map(|m| m.content.as_str()));
-    state
-        .rate_limiter
-        .check_tokens(&turn.tenant_id, tokens, limits.tokens_per_minute)
-        .await?;
     if turn.model.is_empty() {
         turn.model.clone_from(&policy.default_model);
     }
+    if !scope.allows_model(&turn.model) {
+        AUTH_FAILURES
+            .with_label_values(&["model_not_allowed"])
+            .inc();
+        return Err(GatewayError::Forbidden {
+            code: "model_not_allowed",
+            message: format!("this API key may not use model {}", turn.model),
+        });
+    }
+    let limiter = &state.rate_limiter;
+    let tenant = Subject::Tenant(&turn.tenant_id);
+    let key = scope.key_id.map(Subject::Key);
+    let limits = &policy.rate_limit;
+    if let Some(key) = key {
+        limiter
+            .check_request(key, scope.requests_per_minute)
+            .await?;
+    }
+    limiter
+        .check_request(tenant, limits.requests_per_minute)
+        .await?;
+    let tokens = estimated_tokens(turn.messages.iter().map(|m| m.content.as_str()));
+    if let Some(key) = key {
+        limiter
+            .check_tokens(key, tokens, scope.tokens_per_minute)
+            .await?;
+    }
+    limiter
+        .check_tokens(tenant, tokens, limits.tokens_per_minute)
+        .await?;
     Ok(policy)
 }
 
