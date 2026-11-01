@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use reqwest::{StatusCode, Url};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -44,12 +45,21 @@ pub struct LlmClient {
 }
 
 impl LlmClient {
-    pub fn new(base_url: &str, timeout: Duration) -> Result<Self, String> {
+    pub fn new(base_url: &str, api_key: &str, timeout: Duration) -> Result<Self, String> {
+        let mut headers = HeaderMap::new();
+        if !api_key.is_empty() {
+            let mut authorization = HeaderValue::from_str(&format!("Bearer {api_key}"))
+                .map_err(|_| "GATEWAY_LITELLM_API_KEY is not a valid header value")?;
+            authorization.set_sensitive(true);
+            headers.insert(AUTHORIZATION, authorization);
+        }
         let http = super::http_client()
+            .default_headers(headers.clone())
             .timeout(timeout)
             .build()
             .map_err(|e| e.to_string())?;
         let stream_http = super::http_client()
+            .default_headers(headers)
             .connect_timeout(timeout)
             .read_timeout(timeout)
             .build()

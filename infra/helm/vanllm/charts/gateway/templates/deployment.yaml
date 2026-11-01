@@ -40,6 +40,11 @@ spec:
               value: "{{ .Release.Name }}-guardrail:50051"
             - name: GATEWAY_LITELLM_BASE_URL
               value: "http://{{ .Release.Name }}-litellm:8002"
+            - name: GATEWAY_LITELLM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.secretName }}
+                  key: litellm-master-key
             - name: GATEWAY_MANAGEMENT_BASE_URL
               value: "http://{{ .Release.Name }}-management:8003"
             - name: GATEWAY_MANAGEMENT_SERVICE_TOKEN

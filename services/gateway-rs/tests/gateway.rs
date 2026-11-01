@@ -260,6 +260,8 @@ struct LlmKnobs {
     received: Vec<Value>,
     bodies: Vec<Value>,
     embedding_bodies: Vec<Value>,
+    /// The Authorization header of every model call.
+    authorizations: Vec<Option<String>>,
     /// Fails embeddings only, so chat can be seen to keep working.
     fail_embeddings: bool,
 }
@@ -271,14 +273,22 @@ struct FakeLlm {
     completed: Arc<AtomicUsize>,
 }
 
+fn authorization(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("authorization")
+        .map(|v| v.to_str().unwrap().to_owned())
+}
+
 async fn chat_completions(
     State(llm): State<FakeLlm>,
+    headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
     llm.started.fetch_add(1, Ordering::SeqCst);
     let (delay, fail) = {
         let mut knobs = llm.knobs.lock().unwrap();
+        knobs.authorizations.push(authorization(&headers));
         knobs.received.push(body["messages"].clone());
         knobs.bodies.push(body.clone());
         (knobs.delay, knobs.fail)
@@ -339,11 +349,13 @@ async fn chat_completions(
 /// OpenAI does for embeddings.
 async fn embeddings(
     State(llm): State<FakeLlm>,
+    headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
     let fail = {
         let mut knobs = llm.knobs.lock().unwrap();
+        knobs.authorizations.push(authorization(&headers));
         knobs.embedding_bodies.push(body.clone());
         knobs.fail || knobs.fail_embeddings
     };
@@ -2408,4 +2420,50 @@ async fn the_chat_body_limit_is_unchanged() {
         assert_eq!(response.status().as_u16(), 413);
     }
     assert!(stack.model_saw().is_empty());
+}
+
+// The key for the model server ----------------------------------------------
+
+#[tokio::test]
+async fn every_model_call_sends_the_litellm_key() {
+    let stack = Stack::start_with(
+        base_policy(),
+        TOKEN,
+        &[("GATEWAY_LITELLM_API_KEY", "sk-master")],
+    )
+    .await;
+    let (status, _, _) = stack.openai(Some(KEY), openai_body(user("hello"))).await;
+    assert_eq!(status, StatusCode::OK);
+    let streamed = stack.stream(openai_body(user("hello"))).await;
+    assert!(streamed.done());
+    let (status, _, _) = stack.embed(Some(KEY), embed_body(json!("hello"))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let expected = Some("Bearer sk-master".to_owned());
+    assert_eq!(
+        stack.llm.knobs.lock().unwrap().authorizations,
+        [expected.clone(), expected.clone(), expected]
+    );
+}
+
+#[tokio::test]
+async fn without_a_litellm_key_no_authorization_is_sent() {
+    let stack = Stack::start(base_policy()).await;
+    let (status, _, _) = stack.openai(Some(KEY), openai_body(user("hello"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stack.llm.knobs.lock().unwrap().authorizations, [None]);
+}
+
+#[tokio::test]
+async fn the_callers_key_never_reaches_the_model_server() {
+    let stack = Stack::start_with(
+        base_policy(),
+        TOKEN,
+        &[("GATEWAY_LITELLM_API_KEY", "sk-master")],
+    )
+    .await;
+    let (status, _, _) = stack.openai(Some(KEY), openai_body(user("hello"))).await;
+    assert_eq!(status, StatusCode::OK);
+    let seen = stack.llm.knobs.lock().unwrap().authorizations.clone();
+    assert!(!format!("{seen:?}").contains(KEY), "{seen:?}");
 }

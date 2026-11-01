@@ -33,6 +33,9 @@ class GatewaySettings(BaseSettings):
     # Bearer token sent on every guardrail scan. Must match GUARDRAIL_SERVICE_TOKEN.
     guardrail_service_token: str = Field(default="")
     litellm_base_url: str = Field(default="http://litellm:8002")
+    # Sent as a bearer token. LiteLLM refuses every call without it when it has
+    # a master key. Empty sends none, for a model server without auth.
+    litellm_api_key: str = Field(default="")
     management_base_url: str = Field(default="http://management:8003")
     # Bearer token for the management service routes the gateway calls. Must
     # match MANAGEMENT_SERVICE_TOKEN.

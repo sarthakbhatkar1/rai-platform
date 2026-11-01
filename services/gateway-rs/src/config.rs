@@ -17,6 +17,9 @@ pub struct Settings {
     /// Bearer token sent on every guardrail scan. Must match GUARDRAIL_SERVICE_TOKEN.
     pub guardrail_service_token: String,
     pub litellm_base_url: String,
+    /// Sent as a bearer token. LiteLLM refuses every call without it when it
+    /// has a master key. Empty sends none, for a model server without auth.
+    pub litellm_api_key: String,
     pub management_base_url: String,
     /// Bearer token for the management routes the gateway calls. Must match
     /// MANAGEMENT_SERVICE_TOKEN.
@@ -90,6 +93,7 @@ impl Settings {
             guardrail_grpc_target: env.string("GUARDRAIL_GRPC_TARGET", "guardrail:50051"),
             guardrail_service_token: env.string("GUARDRAIL_SERVICE_TOKEN", ""),
             litellm_base_url: env.string("LITELLM_BASE_URL", "http://litellm:8002"),
+            litellm_api_key: env.string("LITELLM_API_KEY", ""),
             management_base_url: env.string("MANAGEMENT_BASE_URL", "http://management:8003"),
             management_service_token: env.string("MANAGEMENT_SERVICE_TOKEN", ""),
 

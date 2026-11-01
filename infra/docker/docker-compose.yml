@@ -191,6 +191,7 @@ services:
       GATEWAY_GUARDRAIL_GRPC_TARGET: guardrail:50051
       GATEWAY_GUARDRAIL_SERVICE_TOKEN: ${VANLLM_SERVICE_TOKEN:-local-service-token}
       GATEWAY_LITELLM_BASE_URL: http://litellm:8002
+      GATEWAY_LITELLM_API_KEY: ${LITELLM_MASTER_KEY:-sk-local-master}
       GATEWAY_MANAGEMENT_BASE_URL: http://management:8003
       GATEWAY_MANAGEMENT_SERVICE_TOKEN: ${VANLLM_SERVICE_TOKEN:-local-service-token}
       GATEWAY_REDIS_URL: redis://:${VANLLM_REDIS_PASSWORD:-local-redis-password}@redis:6379/0

@@ -54,7 +54,11 @@ pub fn build_state(settings: &Settings) -> Result<(Arc<AppState>, redis::Client)
             &settings.guardrail_service_token,
         )?,
         guardrail_breaker: breaker("guardrail"),
-        llm: LlmClient::new(&settings.litellm_base_url, settings.litellm_timeout)?,
+        llm: LlmClient::new(
+            &settings.litellm_base_url,
+            &settings.litellm_api_key,
+            settings.litellm_timeout,
+        )?,
         llm_breaker: breaker("litellm"),
         embedding_breaker: breaker("litellm-embeddings"),
         embedding_scan_concurrency: settings.embedding_scan_concurrency,

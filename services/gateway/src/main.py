@@ -77,6 +77,7 @@ def _build_app(settings: GatewaySettings) -> FastAPI:
         )
         litellm_client = LiteLLMClient(
             settings.litellm_base_url,
+            api_key=settings.litellm_api_key,
             timeout_seconds=settings.litellm_timeout_seconds,
         )
         management_client = ManagementClient(

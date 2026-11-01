@@ -24,16 +24,19 @@ _IDEMPOTENCY_HEADER = "x-idempotency-key"
 class LiteLLMClient:
     """Client for OpenAI compatible completions via the litellm proxy."""
 
-    def __init__(self, base_url: str, *, timeout_seconds: float) -> None:
+    def __init__(self, base_url: str, *, api_key: str = "", timeout_seconds: float) -> None:
         """Initialize the client.
 
         Args:
             base_url: litellm proxy base URL.
+            api_key: Sent as a bearer token; empty sends none.
             timeout_seconds: Per request timeout.
         """
 
         self._client = httpx.AsyncClient(
-            base_url=base_url, timeout=httpx.Timeout(timeout_seconds)
+            base_url=base_url,
+            timeout=httpx.Timeout(timeout_seconds),
+            headers={"authorization": f"Bearer {api_key}"} if api_key else None,
         )
 
     async def chat_completion(
