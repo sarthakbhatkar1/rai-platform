@@ -14,9 +14,9 @@ gateways offer without sending their traffic through someone else's service.
 
 ## What it does
 
-- **OpenAI compatible.** `/v1/chat/completions`, streaming included, so the
-  OpenAI SDKs and the tools built on them work unchanged. Errors are OpenAI
-  shaped, so SDKs raise their usual exceptions.
+- **OpenAI compatible.** `/v1/chat/completions`, streaming included, and
+  `/v1/embeddings`, so the OpenAI SDKs and the tools built on them work
+  unchanged. Errors are OpenAI shaped, so SDKs raise their usual exceptions.
 - **Guardrails on the way in and out.** PII detection and redaction
   (Presidio), prompt injection detection (ProtectAI DeBERTa), hate and abuse
   detection (IBM Granite HAP), and topic restriction (MiniLM), all running on
@@ -134,6 +134,34 @@ curl -X PUT http://localhost:8003/v1/tenants/tenant-demo \
   -d '{"budget_usd": "500", "budget_period": "month"}'
 ```
 
+**Embeddings** go through the same keys, limits, usage, and budgets as chat,
+and PII is redacted before the text reaches the provider:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="van_...")
+vectors = client.embeddings.create(
+    model="text-embedding-3-small", input=["first chunk", "second chunk"]
+)
+```
+
+By default only the PII guardrail runs: embedded text is stored, not followed
+as instructions, so prompt injection scanning would slow ingestion and flag
+documents for little gain. To choose, set `embedding_guardrails` in the policy:
+a list of guardrails to run instead, or `[]` to scan nothing, for example for a
+tenant that only ingests trusted documents. Redacting changes the vector that
+gets stored; to refuse text holding PII instead, give the PII guardrail
+`"parameters": {"action": "block"}`.
+
+A batch may hold up to 2048 inputs. A blocked one fails the whole request, and
+the error names the blocked inputs by index, never their text. Input given as
+token ids cannot be scanned, so it is refused unless `embedding_guardrails` is
+`[]`. LangChain's `OpenAIEmbeddings` sends token ids by default; set
+`check_embedding_ctx_length=False`. A model needs a price before a key or tenant
+with a budget can use it; for an embedding model, set `output_usd_per_mtok` to
+`"0"`.
+
 ### Tenant policies
 
 A policy says which guardrails run on input and output, and how. Each write
@@ -215,8 +243,11 @@ in [docs/adr](docs/adr).
 
 Not there yet, roughly in the order planned:
 
+- The rest of the OpenAI API: `/v1/models`, images, audio, the Responses API.
+- Sending a model straight to an OpenAI compatible endpoint, without LiteLLM.
+  LiteLLM stays for the many providers that are not.
 - Retries and fallbacks between models in the gateway (LiteLLM handles
-  provider fallbacks today), and native provider adapters to replace LiteLLM.
+  provider fallbacks today).
 - A key cache in the gateway: today every request checks its key with
   management.
 - An admin UI, and single sign-on for admins.

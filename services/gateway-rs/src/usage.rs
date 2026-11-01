@@ -51,6 +51,18 @@ impl Usage {
         })
     }
 
+    /// The usage an embedding model reported. Embeddings have only input, so
+    /// OpenAI's `usage` has no completion tokens, and some providers report
+    /// only the total.
+    pub fn reported_input(usage: &Value) -> Option<Self> {
+        let count = |name| usage.get(name).and_then(Value::as_u64);
+        Some(Self {
+            prompt_tokens: count("prompt_tokens").or_else(|| count("total_tokens"))?,
+            completion_tokens: 0,
+            estimated: false,
+        })
+    }
+
     /// An estimate from the text: about four characters per token.
     pub fn estimate(prompt_tokens: u64, completion_chars: usize) -> Self {
         Self {
@@ -225,10 +237,19 @@ impl UsageMeter {
             .iter()
             .map(|m| m.content.chars().count())
             .sum();
+        Self::start_with_estimate(recorder, request, prompt_chars.div_ceil(4) as u64)
+    }
+
+    /// Start metering a model call whose prompt size is already known.
+    pub fn start_with_estimate(
+        recorder: &UsageRecorder,
+        request: &Arc<TurnRequest>,
+        prompt_estimate: u64,
+    ) -> Self {
         Self {
             recorder: recorder.clone(),
             request: request.clone(),
-            prompt_estimate: prompt_chars.div_ceil(4) as u64,
+            prompt_estimate,
             settled: false,
         }
     }
@@ -281,6 +302,22 @@ mod tests {
             None
         );
         assert_eq!(Usage::reported(&Value::Null), None);
+    }
+
+    #[test]
+    fn embedding_usage_needs_only_the_input_count() {
+        let expected = Some(Usage {
+            prompt_tokens: 3,
+            completion_tokens: 0,
+            estimated: false,
+        });
+        assert_eq!(
+            Usage::reported_input(&json!({"prompt_tokens": 3, "total_tokens": 3})),
+            expected
+        );
+        assert_eq!(Usage::reported_input(&json!({"total_tokens": 3})), expected);
+        assert_eq!(Usage::reported_input(&json!({})), None);
+        assert_eq!(Usage::reported_input(&Value::Null), None);
     }
 
     #[test]

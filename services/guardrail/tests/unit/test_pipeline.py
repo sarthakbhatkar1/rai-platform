@@ -45,6 +45,33 @@ async def test_clean_input_passes(mock_redis, stub_settings) -> None:
     assert response.overall_verdict is Verdict.PASS
 
 
+async def test_pii_blocks_when_the_policy_asks_it_to(mock_redis, stub_settings) -> None:
+    """With action block, PII stops the text instead of being replaced."""
+
+    pipeline = await _pipeline(mock_redis, stub_settings)
+    response = await pipeline.run_batch(
+        turn_id=uuid4(),
+        tenant_id="t1",
+        guardrail_ids=["pii-v1"],
+        content="My SSN is 123-45-6789",
+        direction="input",
+        parameters={"pii-v1": {"action": "block"}},
+    )
+    assert response.overall_verdict is Verdict.BLOCK
+    assert response.results[0].redacted_content is None
+    assert response.results[0].triggered_rules == ["US_SSN"]
+
+    clean = await pipeline.run_batch(
+        turn_id=uuid4(),
+        tenant_id="t1",
+        guardrail_ids=["pii-v1"],
+        content="Nothing personal here",
+        direction="input",
+        parameters={"pii-v1": {"action": "block"}},
+    )
+    assert clean.overall_verdict is Verdict.PASS
+
+
 async def test_pii_redacts(mock_redis, stub_settings) -> None:
     """Content with an SSN returns a REDACT verdict and masked content."""
 

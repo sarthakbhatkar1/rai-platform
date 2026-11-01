@@ -877,6 +877,15 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/GuardrailConfig"
+        embedding_guardrails:
+          description: >
+            Guardrails applied to text sent to an embedding model. Unset means
+            the enabled input guardrails that look for PII; an empty list scans
+            nothing.
+          type: array
+          nullable: true
+          items:
+            $ref: "#/components/schemas/GuardrailConfig"
         stages:
           type: array
           items:

@@ -74,12 +74,14 @@ pub struct ScanRequest<'a> {
 
 #[derive(Clone, Debug, Default)]
 pub struct ScannerResult {
+    pub verdict: Option<Verdict>,
     pub triggered_rules: Vec<String>,
     pub redacted_content: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct SegmentResult {
+    pub verdict: Option<Verdict>,
     pub triggered_rules: Vec<String>,
     pub redacted_content: Option<String>,
 }
@@ -209,6 +211,7 @@ impl GuardrailClient {
                 .results
                 .into_iter()
                 .map(|r| ScannerResult {
+                    verdict: Some(Verdict::from_proto(r.verdict)),
                     triggered_rules: r.triggered_rules,
                     redacted_content: r.has_redacted_content.then_some(r.redacted_content),
                 })
@@ -219,6 +222,7 @@ impl GuardrailClient {
                 .extra_results
                 .into_iter()
                 .map(|s| SegmentResult {
+                    verdict: Some(Verdict::from_proto(s.verdict)),
                     triggered_rules: s.triggered_rules,
                     redacted_content: s.has_redacted_content.then_some(s.redacted_content),
                 })

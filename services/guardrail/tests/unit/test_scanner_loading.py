@@ -6,7 +6,9 @@ covered by tests/models, which run only when explicitly enabled.
 
 from __future__ import annotations
 
+import re
 from itertools import pairwise
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -157,3 +159,15 @@ def test_redacting_guardrails_list_matches_the_registry() -> None:
         if factory(guardrail_id=gid, settings=settings).scanner_type == "pii"
     }
     assert redacting == set(REDACTING_GUARDRAILS)
+
+
+def test_the_gateway_knows_the_same_redacting_guardrails() -> None:
+    """The Rust gateway scans embeddings with these by default.
+
+    One missing from its copy would send PII to embedding models unscanned.
+    """
+
+    source = Path(__file__).parents[4] / "services/gateway-rs/src/policy.rs"
+    declared = re.search(r"const REDACTING_GUARDRAILS: &\[&str\] = &\[(.*?)\];", source.read_text())
+    assert declared is not None
+    assert set(re.findall(r'"([^"]+)"', declared.group(1))) == set(REDACTING_GUARDRAILS)

@@ -94,6 +94,16 @@ impl Default for RateLimitConfig {
     }
 }
 
+/// The guardrails to run on some text, and the parameters of those that
+/// define any.
+pub type GuardrailSelection = (Vec<String>, Vec<(String, Map<String, Value>)>);
+
+/// Guardrail ids whose scanner looks for PII, which embedding a text would
+/// send to the provider and on into a vector store. Mirrors
+/// vanllm_commons.schemas.policy.REDACTING_GUARDRAILS; a guardrail test checks
+/// that they match.
+const REDACTING_GUARDRAILS: &[&str] = &["pii-v1"];
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TenantPolicy {
@@ -105,6 +115,10 @@ pub struct TenantPolicy {
     pub input_guardrails: Vec<GuardrailConfig>,
     #[serde(default)]
     pub output_guardrails: Vec<GuardrailConfig>,
+    /// The guardrails for text sent to an embedding model. None means the
+    /// enabled input guardrails that look for PII; an empty list scans nothing.
+    #[serde(default)]
+    pub embedding_guardrails: Option<Vec<GuardrailConfig>>,
     #[serde(default)]
     pub stages: Vec<ExecutionStage>,
     #[serde(default)]
@@ -151,6 +165,30 @@ impl TenantPolicy {
             .filter(|g| g.enabled && !g.parameters.is_empty())
             .map(|g| (g.guardrail_id.clone(), g.parameters.clone()))
             .collect()
+    }
+
+    /// The guardrails to run on text sent to an embedding model.
+    ///
+    /// Without an explicit list, only the input guardrails that look for PII
+    /// run. Embedded text is stored, not followed as instructions, so the
+    /// other input guardrails would slow ingestion and flag documents for
+    /// little gain; PII is what leaves for the provider either way.
+    pub fn embedding_scan(&self) -> GuardrailSelection {
+        let configs: Vec<&GuardrailConfig> = match &self.embedding_guardrails {
+            Some(configs) => configs.iter().filter(|g| g.enabled).collect(),
+            None => self
+                .input_guardrails
+                .iter()
+                .filter(|g| g.enabled && REDACTING_GUARDRAILS.contains(&g.guardrail_id.as_str()))
+                .collect(),
+        };
+        let ids = configs.iter().map(|g| g.guardrail_id.clone()).collect();
+        let parameters = configs
+            .iter()
+            .filter(|g| !g.parameters.is_empty())
+            .map(|g| (g.guardrail_id.clone(), g.parameters.clone()))
+            .collect();
+        (ids, parameters)
     }
 
     /// The guardrails of a stage that should actually run: those not
@@ -253,6 +291,62 @@ mod tests {
         assert_eq!(params.len(), 1);
         assert_eq!(params[0].0, "pii-v1");
         assert_eq!(p.enabled_stage_ids(&p.stages[0]), ["pii-v1"]);
+    }
+
+    #[test]
+    fn embeddings_default_to_the_enabled_pii_guardrail_only() {
+        let p = policy(json!({
+            "tenant_id": "t1",
+            "version": 1,
+            "input_guardrails": [
+                {"guardrail_id": "pii-v1", "parameters": {"entities": ["US_SSN"]}},
+                {"guardrail_id": "jailbreak-v1"}
+            ]
+        }));
+        let (ids, parameters) = p.embedding_scan();
+        assert_eq!(ids, ["pii-v1"]);
+        assert_eq!(parameters[0].1["entities"], json!(["US_SSN"]));
+
+        let p = policy(json!({
+            "tenant_id": "t1",
+            "version": 1,
+            "input_guardrails": [{"guardrail_id": "pii-v1", "enabled": false}]
+        }));
+        assert!(p.embedding_scan().0.is_empty());
+    }
+
+    #[test]
+    fn an_explicit_embedding_list_replaces_the_default() {
+        let p = policy(json!({
+            "tenant_id": "t1",
+            "version": 1,
+            "input_guardrails": [{"guardrail_id": "pii-v1"}],
+            "embedding_guardrails": [
+                {"guardrail_id": "jailbreak-v1"},
+                {"guardrail_id": "toxicity", "enabled": false}
+            ]
+        }));
+        assert_eq!(p.embedding_scan().0, ["jailbreak-v1"]);
+
+        let p = policy(json!({
+            "tenant_id": "t1",
+            "version": 1,
+            "input_guardrails": [{"guardrail_id": "pii-v1"}],
+            "embedding_guardrails": []
+        }));
+        assert!(
+            p.embedding_scan().0.is_empty(),
+            "an empty list scans nothing"
+        );
+
+        // Management stores the unset field as null.
+        let p = policy(json!({
+            "tenant_id": "t1",
+            "version": 1,
+            "input_guardrails": [{"guardrail_id": "pii-v1"}],
+            "embedding_guardrails": null
+        }));
+        assert_eq!(p.embedding_scan().0, ["pii-v1"]);
     }
 
     #[test]

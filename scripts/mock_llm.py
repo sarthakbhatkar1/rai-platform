@@ -1,4 +1,4 @@
-"""Minimal OpenAI compatible chat completions server for local runs and tests.
+"""Minimal OpenAI compatible model server for local runs and tests.
 
 Lets the full VanLLM stack run end to end without any provider API key. Point
 the gateway at it instead of LiteLLM:
@@ -20,13 +20,20 @@ last event before [DONE] carries the usage, as OpenAI sends it.
 Usage counts one token per word: the prompt's words across every message,
 and the reply's words.
 
+POST /v1/embeddings answers with a short vector per input, the same for the
+same text, as floats or, with "encoding_format": "base64", as OpenAI encodes
+them. The OpenAI SDK asks for base64 by default. Usage counts the input's words.
+
 Standard library only, so it runs wherever Python does.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import json
+import struct
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -87,8 +94,45 @@ def _usage(messages: list[dict[str, Any]], reply: str) -> dict[str, int]:
     }
 
 
+_EMBEDDING_DIMENSIONS = 8
+
+
+def build_embeddings(request: dict[str, Any]) -> dict[str, Any]:
+    """Return an OpenAI shaped embeddings reply.
+
+    Args:
+        request: The parsed embeddings request body.
+
+    Returns:
+        An embeddings response body.
+    """
+
+    raw = request.get("input")
+    # A list of strings or of token lists is a batch; anything else is one input.
+    inputs = raw if isinstance(raw, list) and raw and isinstance(raw[0], (str, list)) else [raw]
+    data = []
+    for index, item in enumerate(inputs):
+        digest = hashlib.sha256(str(item).encode()).digest()
+        vector = [byte / 255 for byte in digest[: _EMBEDDING_DIMENSIONS]]
+        embedding: Any = vector
+        if request.get("encoding_format") == "base64":
+            packed = struct.pack(f"<{len(vector)}f", *vector)
+            embedding = base64.b64encode(packed).decode()
+        data.append({"object": "embedding", "index": index, "embedding": embedding})
+    tokens = sum(
+        len(item.split()) if isinstance(item, str) else len(item) if isinstance(item, list) else 1
+        for item in inputs
+    )
+    return {
+        "object": "list",
+        "model": request.get("model", "mock"),
+        "data": data,
+        "usage": {"prompt_tokens": tokens, "total_tokens": tokens},
+    }
+
+
 class _Handler(BaseHTTPRequestHandler):
-    """Serves POST /v1/chat/completions and GET /health."""
+    """Serves POST /v1/chat/completions, POST /v1/embeddings, and GET /health."""
 
     def do_GET(self) -> None:
         if self.path == "/health":
@@ -97,7 +141,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found"})
 
     def do_POST(self) -> None:
-        if self.path != "/v1/chat/completions":
+        if self.path not in ("/v1/chat/completions", "/v1/embeddings"):
             self._send(404, {"error": "not found"})
             return
         length = int(self.headers.get("content-length", "0"))
@@ -105,6 +149,9 @@ class _Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}")
         except json.JSONDecodeError:
             self._send(400, {"error": "invalid JSON"})
+            return
+        if self.path == "/v1/embeddings":
+            self._send(200, build_embeddings(body))
             return
         completion = build_completion(body)
         if body.get("stream"):

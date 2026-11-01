@@ -85,6 +85,8 @@ Each control lists the test that fails if it regresses.
 | Expired keys fail verification; an expiry must be in the future and is stored in UTC | `test_an_expired_key_stops_verifying`, `test_an_expiry_in_another_timezone_is_stored_in_utc` |
 | A key limited to some models cannot use others, including the policy's default model | `a_scoped_key_may_only_use_its_models`, `the_policy_default_model_is_checked_against_the_key_scope_too` |
 | A scoped key is only valid for a gateway that enforces scopes, so the Python gateway refuses it rather than ignoring its limits | `test_a_scoped_key_is_only_valid_for_a_gateway_that_enforces_scopes` |
+| Text sent to an embedding model is scanned first, in every execution mode; by default PII is redacted before it leaves, and a tenant must opt out explicitly | `pii_is_redacted_from_every_input_before_the_model_sees_it`, `embeddings_follow_the_tenants_fail_mode`, `an_empty_embedding_policy_scans_nothing` |
+| Token ids, which guardrails cannot read, are refused while any guardrail would scan the text, so they are no way around them | `token_ids_are_refused_while_guardrails_would_scan_the_text` |
 | A used up budget refuses requests before the model is called; with a budget, unpriced models are refused, so spend cannot escape it | `a_used_up_budget_refuses_requests_without_calling_the_model`, `with_a_budget_an_unpriced_model_is_refused` |
 | A tenant's budget binds every one of its keys, on any gateway | `test_a_tenant_budget_applies_to_every_key_of_the_tenant` |
 | A management write (suspending a tenant, revoking a key) is committed before the API reports success | `test_suspension_is_committed_when_the_response_arrives`, `test_every_route_commits_before_responding` |

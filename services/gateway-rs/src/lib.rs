@@ -4,6 +4,7 @@ pub mod api;
 pub mod circuit_breaker;
 pub mod clients;
 pub mod config;
+pub mod embeddings;
 pub mod error;
 pub mod metrics;
 pub mod orchestrator;
@@ -55,6 +56,8 @@ pub fn build_state(settings: &Settings) -> Result<(Arc<AppState>, redis::Client)
         guardrail_breaker: breaker("guardrail"),
         llm: LlmClient::new(&settings.litellm_base_url, settings.litellm_timeout)?,
         llm_breaker: breaker("litellm"),
+        embedding_breaker: breaker("litellm-embeddings"),
+        embedding_scan_concurrency: settings.embedding_scan_concurrency,
         stream: StreamSettings {
             window_chars: settings.stream_window_chars,
             first_window_chars: settings
@@ -85,6 +88,7 @@ pub fn build_state(settings: &Settings) -> Result<(Arc<AppState>, redis::Client)
     let state = AppState {
         api_key_header: settings.api_key_header.clone(),
         api_key_pepper: settings.api_key_pepper.clone(),
+        embedding_max_body_bytes: settings.embedding_max_body_bytes,
         management,
         policy_cache,
         rate_limiter: RateLimiter::new(redis.clone()),

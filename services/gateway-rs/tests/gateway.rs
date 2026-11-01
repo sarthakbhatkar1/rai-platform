@@ -158,6 +158,10 @@ struct ManagementKnobs {
     usage: Vec<Value>,
     /// How many usage posts to fail before storing any.
     usage_failures: usize,
+    /// The tenant a key alone resolves to, in place of t1. The metrics are
+    /// shared by every test in the process, so a test reading one needs a
+    /// tenant of its own.
+    resolved_tenant: Option<String>,
 }
 
 type Management = Arc<Mutex<ManagementKnobs>>;
@@ -194,7 +198,11 @@ async fn verify(State(m): State<Management>, Json(body): Json<Value>) -> (Status
 
 async fn resolve(State(m): State<Management>, Json(body): Json<Value>) -> Json<Value> {
     match key_scope(&m, &body) {
-        Some(scope) => Json(json!({ "valid": true, "tenant_id": "t1", "key": scope })),
+        Some(scope) => {
+            let tenant = m.lock().unwrap().resolved_tenant.clone();
+            let tenant = tenant.unwrap_or_else(|| "t1".to_owned());
+            Json(json!({ "valid": true, "tenant_id": tenant, "key": scope }))
+        }
         None => Json(json!({ "valid": false, "tenant_id": null, "key": null })),
     }
 }
@@ -232,8 +240,10 @@ async fn policy(
     {
         return (StatusCode::UNAUTHORIZED, Json(json!({})));
     }
-    match (tenant.as_str(), m.lock().unwrap().policy.clone()) {
-        ("t1", Some(policy)) => (StatusCode::OK, Json(policy)),
+    let knobs = m.lock().unwrap();
+    let known = tenant == "t1" || knobs.resolved_tenant.as_deref() == Some(tenant.as_str());
+    match (known, knobs.policy.clone()) {
+        (true, Some(policy)) => (StatusCode::OK, Json(policy)),
         _ => (
             StatusCode::NOT_FOUND,
             Json(json!({"error": "policy_not_found"})),
@@ -249,6 +259,9 @@ struct LlmKnobs {
     fail: bool,
     received: Vec<Value>,
     bodies: Vec<Value>,
+    embedding_bodies: Vec<Value>,
+    /// Fails embeddings only, so chat can be seen to keep working.
+    fail_embeddings: bool,
 }
 
 #[derive(Clone, Default)]
@@ -319,6 +332,41 @@ async fn chat_completions(
         completion["usage"] = model_usage();
     }
     (StatusCode::OK, Json(completion)).into_response()
+}
+
+/// The fake embedding model: one short vector per input, and 5 tokens of usage
+/// unless the request's user is NO_USAGE. Reports no completion tokens, as
+/// OpenAI does for embeddings.
+async fn embeddings(
+    State(llm): State<FakeLlm>,
+    Json(body): Json<Value>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let fail = {
+        let mut knobs = llm.knobs.lock().unwrap();
+        knobs.embedding_bodies.push(body.clone());
+        knobs.fail || knobs.fail_embeddings
+    };
+    if fail {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({}))).into_response();
+    }
+    if body["model"] == "unknown-model" {
+        let error = json!({"error": {"message": "The model does not exist", "type": "invalid_request_error", "code": "model_not_found"}});
+        return (StatusCode::NOT_FOUND, Json(error)).into_response();
+    }
+    let count = match &body["input"] {
+        Value::Array(items) if items.iter().all(Value::is_u64) => 1,
+        Value::Array(items) => items.len(),
+        _ => 1,
+    };
+    let data: Vec<Value> = (0..count)
+        .map(|i| json!({"object": "embedding", "index": i, "embedding": [0.25, 0.5]}))
+        .collect();
+    let mut reply = json!({"object": "list", "model": body["model"], "data": data});
+    if body["user"] != NO_USAGE {
+        reply["usage"] = json!({"prompt_tokens": 5, "total_tokens": 5});
+    }
+    (StatusCode::OK, Json(reply)).into_response()
 }
 
 /// An OpenAI style event stream for the given choice texts: a role event,
@@ -423,6 +471,8 @@ impl Stack {
         let llm_address = serve_http(
             Router::new()
                 .route("/v1/chat/completions", post(chat_completions))
+                .route("/v1/embeddings", post(embeddings))
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
                 .with_state(llm.clone()),
         )
         .await;
@@ -1827,4 +1877,535 @@ async fn a_long_word_at_the_first_window_is_scanned_whole() {
     assert!(streamed.done());
     assert!(!text.contains("123-45"), "{text}");
     assert_eq!(text, "echo: [REDACTED]-long-tail-without-spaces end");
+}
+
+// Embeddings ----------------------------------------------------------------
+
+impl Stack {
+    /// POST /v1/embeddings as an OpenAI SDK would.
+    async fn embed(&self, key: Option<&str>, body: Value) -> (StatusCode, HeaderMap, Value) {
+        let mut request = self
+            .http
+            .post(format!("{}/v1/embeddings", self.url))
+            .json(&body);
+        if let Some(key) = key {
+            request = request.bearer_auth(key);
+        }
+        let response = request.send().await.unwrap();
+        let status = StatusCode::from_u16(response.status().as_u16()).unwrap();
+        let headers = response.headers().clone();
+        (
+            status,
+            headers,
+            response.json().await.unwrap_or(Value::Null),
+        )
+    }
+
+    /// The body of every embeddings request that reached the model.
+    fn embeddings_seen(&self) -> Vec<Value> {
+        self.llm.knobs.lock().unwrap().embedding_bodies.clone()
+    }
+
+    fn scans(&self) -> Vec<BatchScanRequest> {
+        self.guardrail.0.lock().unwrap().requests.clone()
+    }
+}
+
+fn embed_body(input: Value) -> Value {
+    json!({ "model": "embed-test", "input": input })
+}
+
+fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).map(|v| v.to_str().unwrap())
+}
+
+fn error_message(body: &Value) -> &str {
+    body["error"]["message"].as_str().unwrap()
+}
+
+#[tokio::test]
+async fn embeddings_come_back_as_the_model_sent_them() {
+    let stack = Stack::start(base_policy()).await;
+    let body = json!({
+        "model": "embed-test",
+        "input": "hello",
+        "encoding_format": "base64",
+        "dimensions": 8,
+        "user": "u1"
+    });
+    let (status, headers, reply) = stack.embed(Some(KEY), body).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["object"], "list");
+    assert_eq!(reply["data"][0]["embedding"], json!([0.25, 0.5]));
+
+    // Every field reached the model, and the input kept its form.
+    assert_eq!(
+        stack.embeddings_seen(),
+        [json!({
+            "model": "embed-test",
+            "input": "hello",
+            "encoding_format": "base64",
+            "dimensions": 8,
+            "user": "u1"
+        })]
+    );
+    assert_eq!(header(&headers, "x-vanllm-input-verdict"), Some("PASS"));
+    assert_eq!(header(&headers, "x-vanllm-blocked"), Some("false"));
+    assert_eq!(
+        header(&headers, "x-vanllm-execution-mode"),
+        Some("sequential")
+    );
+    // There is no output to scan.
+    assert_eq!(header(&headers, "x-vanllm-output-verdict"), None);
+    assert!(stack.model_saw().is_empty(), "chat was not called");
+}
+
+#[tokio::test]
+async fn pii_is_redacted_from_every_input_before_the_model_sees_it() {
+    let stack = Stack::start(base_policy()).await;
+    // Enough inputs to take several scan calls, with PII in the first of one
+    // call, and in the middle of another.
+    let inputs: Vec<String> = (0..20)
+        .map(|i| {
+            if i == 0 || i == 8 || i == 13 {
+                format!("input {i} has {SSN}")
+            } else {
+                format!("input {i}")
+            }
+        })
+        .collect();
+    let (status, headers, reply) = stack.embed(Some(KEY), embed_body(json!(inputs))).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(header(&headers, "x-vanllm-input-verdict"), Some("REDACT"));
+    assert_eq!(
+        header(&headers, "x-vanllm-triggered-rules"),
+        Some("PII_US_SSN"),
+        "reported once, however many inputs and calls it came from"
+    );
+
+    let expected: Vec<String> = (0..20)
+        .map(|i| {
+            if i == 0 || i == 8 || i == 13 {
+                format!("input {i} has [REDACTED]")
+            } else {
+                format!("input {i}")
+            }
+        })
+        .collect();
+    assert_eq!(stack.embeddings_seen()[0]["input"], json!(expected));
+}
+
+#[tokio::test]
+async fn a_single_text_with_pii_stays_a_single_text() {
+    let stack = Stack::start(base_policy()).await;
+    let text = format!("my SSN is {SSN}");
+    let (status, _, reply) = stack.embed(Some(KEY), embed_body(json!(text))).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        stack.embeddings_seen()[0]["input"],
+        json!("my SSN is [REDACTED]")
+    );
+}
+
+#[tokio::test]
+async fn by_default_only_the_pii_guardrail_runs_on_embeddings() {
+    let stack = Stack::start(base_policy()).await;
+    let (status, headers, reply) = stack.embed(Some(KEY), embed_body(json!(JAILBREAK))).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(header(&headers, "x-vanllm-input-verdict"), Some("PASS"));
+
+    let scans = stack.scans();
+    assert_eq!(scans.len(), 1);
+    assert_eq!(scans[0].guardrail_ids, ["pii-v1"]);
+    // With the parameters the policy gives it, and the turn as the audit id.
+    assert_eq!(scans[0].params[0].guardrail_id, "pii-v1");
+    assert!(scans[0].params[0].parameters_json.contains("US_SSN"));
+    assert_eq!(
+        Some(scans[0].turn_id.as_str()),
+        header(&headers, "x-vanllm-turn-id")
+    );
+}
+
+#[tokio::test]
+async fn an_embedding_policy_replaces_the_default_and_can_block() {
+    let stack = Stack::start(policy_with(json!({
+        "embedding_guardrails": [{"guardrail_id": "jailbreak-v1"}]
+    })))
+    .await;
+    // Blocked inputs are named, wherever they fall among the scan calls.
+    let mut inputs = vec!["clean".to_owned(); 12];
+    inputs[0] = JAILBREAK.to_owned();
+    inputs[9] = format!("{JAILBREAK} again");
+    let (status, headers, reply) = stack.embed(Some(KEY), embed_body(json!(inputs))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert_eq!(reply["error"]["code"], "content_policy_violation");
+    assert_eq!(reply["error"]["type"], "invalid_request_error");
+    assert_eq!(
+        error_message(&reply),
+        "The request was blocked by guardrail policy: inputs 0, 9."
+    );
+    assert_eq!(header(&headers, "x-vanllm-blocked"), Some("true"));
+    assert_eq!(header(&headers, "x-vanllm-input-verdict"), Some("BLOCK"));
+    assert_eq!(
+        header(&headers, "x-vanllm-triggered-rules"),
+        Some("JAILBREAK")
+    );
+    assert!(
+        stack.embeddings_seen().is_empty(),
+        "the model was not called"
+    );
+    assert!(stack.usage(0).await.is_empty());
+
+    // The list replaces the default: PII is not looked for.
+    let text = format!("my SSN is {SSN}");
+    let (status, _, _) = stack.embed(Some(KEY), embed_body(json!(text))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stack.embeddings_seen()[0]["input"], json!(text));
+}
+
+#[tokio::test]
+async fn an_empty_embedding_policy_scans_nothing() {
+    let stack = Stack::start(policy_with(json!({ "embedding_guardrails": [] }))).await;
+    let text = format!("my SSN is {SSN}");
+    let (status, headers, _) = stack.embed(Some(KEY), embed_body(json!(text))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stack.embeddings_seen()[0]["input"], json!(text));
+    assert_eq!(header(&headers, "x-vanllm-input-verdict"), Some("PASS"));
+    assert!(stack.scans().is_empty());
+}
+
+#[tokio::test]
+async fn token_ids_are_refused_while_guardrails_would_scan_the_text() {
+    let stack = Stack::start(base_policy()).await;
+    for input in [json!([1, 2, 3]), json!([[1, 2], [3]])] {
+        let (status, _, reply) = stack.embed(Some(KEY), embed_body(input)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+        assert_eq!(reply["error"]["type"], "invalid_request_error");
+        // Says what to do, including for LangChain, which sends these by default.
+        assert!(
+            error_message(&reply).contains("check_embedding_ctx_length=False"),
+            "{reply}"
+        );
+    }
+    assert!(stack.embeddings_seen().is_empty());
+}
+
+#[tokio::test]
+async fn token_ids_are_forwarded_when_nothing_scans_and_count_as_tokens() {
+    let stack = Stack::start(policy_with(json!({ "embedding_guardrails": [] }))).await;
+    let input = json!([[1, 2], [3, 4, 5]]);
+    let (status, _, reply) = stack
+        .embed(Some(KEY), embed_body(json!([[1, 2], [3, 4, 5]])))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(stack.embeddings_seen()[0]["input"], input);
+
+    // A model that reports no usage is charged for the ids themselves. The
+    // fake reports none for a request with the user NO_USAGE.
+    let body = json!({ "model": "embed-test", "input": [1, 2, 3, 4], "user": NO_USAGE });
+    let (status, _, _) = stack.embed(Some(KEY), body).await;
+    assert_eq!(status, StatusCode::OK);
+    let events = stack.usage(2).await;
+    assert_eq!(tokens(&events[1]), (4, 0, true));
+}
+
+#[tokio::test]
+async fn embeddings_follow_the_tenants_fail_mode() {
+    let stack = Stack::start(base_policy()).await;
+    stack.guardrail.0.lock().unwrap().unavailable = true;
+    let (status, headers, reply) = stack.embed(Some(KEY), embed_body(json!(["a", "b"]))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert_eq!(reply["error"]["code"], "content_policy_violation");
+    // No guardrail judged any input, so none is named.
+    assert_eq!(
+        error_message(&reply),
+        "The request was blocked by guardrail policy."
+    );
+    assert_eq!(
+        header(&headers, "x-vanllm-triggered-rules"),
+        Some("GUARDRAIL_UNAVAILABLE_FAIL_CLOSED")
+    );
+    assert!(stack.embeddings_seen().is_empty());
+
+    let stack = Stack::start(policy_with(json!({ "fail_mode": "fail_open" }))).await;
+    stack.guardrail.0.lock().unwrap().unavailable = true;
+    let (status, headers, _) = stack.embed(Some(KEY), embed_body(json!(["a", "b"]))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        header(&headers, "x-vanllm-triggered-rules"),
+        Some("GUARDRAIL_UNAVAILABLE_FAIL_OPEN")
+    );
+    assert_eq!(stack.embeddings_seen().len(), 1);
+}
+
+#[tokio::test]
+async fn an_incomplete_scan_of_a_batch_fails_closed() {
+    let stack = Stack::start(base_policy()).await;
+    stack.guardrail.0.lock().unwrap().drop_extra_results = true;
+    let (status, _, reply) = stack
+        .embed(Some(KEY), embed_body(json!(["a", format!("has {SSN}")])))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert!(stack.embeddings_seen().is_empty());
+}
+
+#[tokio::test]
+async fn an_unset_verdict_on_a_batch_fails_closed() {
+    let stack = Stack::start(base_policy()).await;
+    stack.guardrail.0.lock().unwrap().unset_verdict = true;
+    let (status, _, reply) = stack.embed(Some(KEY), embed_body(json!(["a", "b"]))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert!(stack.embeddings_seen().is_empty());
+}
+
+#[tokio::test]
+async fn one_blocked_call_of_a_batch_blocks_the_whole_request() {
+    let stack = Stack::start(policy_with(json!({
+        "embedding_guardrails": [{"guardrail_id": "jailbreak-v1"}]
+    })))
+    .await;
+    let mut inputs = vec!["clean".to_owned(); 40];
+    inputs[39] = JAILBREAK.to_owned();
+    let (status, _, reply) = stack.embed(Some(KEY), embed_body(json!(inputs))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert!(error_message(&reply).ends_with("inputs 39."), "{reply}");
+    assert!(stack.embeddings_seen().is_empty());
+}
+
+#[tokio::test]
+async fn a_large_batch_is_scanned_in_small_calls_with_every_text_once() {
+    let stack = Stack::start(base_policy()).await;
+    let inputs: Vec<String> = (0..100).map(|i| format!("input {i}")).collect();
+    let (status, _, reply) = stack.embed(Some(KEY), embed_body(json!(inputs))).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+
+    let scans = stack.scans();
+    assert!(scans.len() > 1, "one call would time out in the queue");
+    let mut scanned: Vec<String> = Vec::new();
+    for scan in scans {
+        assert!(
+            scan.extra_contents.len() < 8,
+            "{}",
+            scan.extra_contents.len()
+        );
+        scanned.push(scan.content);
+        scanned.extend(scan.extra_contents);
+    }
+    scanned.sort();
+    let mut expected = inputs;
+    expected.sort();
+    assert_eq!(scanned, expected);
+}
+
+#[tokio::test]
+async fn an_embeddings_request_counts_as_one_verdict() {
+    let stack = Stack::start(base_policy()).await;
+    stack.management.lock().unwrap().resolved_tenant = Some("embedding-verdicts".into());
+    let inputs = vec!["clean"; 40];
+    let (status, _, reply) = stack.embed(Some(KEY), embed_body(json!(inputs))).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert!(stack.scans().len() > 1, "it took several scan calls");
+
+    let metrics = stack
+        .http
+        .get(format!("{}/metrics", stack.url))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let line = r#"vanllm_verdict_total{direction="input",tenant_id="embedding-verdicts",verdict="PASS"} 1"#;
+    assert!(
+        metrics.lines().any(|l| l == line),
+        "{:?}",
+        metrics
+            .lines()
+            .filter(|l| l.contains("embedding-verdicts"))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn embedding_usage_is_recorded_with_no_completion_tokens() {
+    let stack = Stack::start(base_policy()).await;
+    let (status, _, _) = stack.embed(Some(KEY), embed_body(json!("hello"))).await;
+    assert_eq!(status, StatusCode::OK);
+    let events = stack.usage(1).await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(tokens(&events[0]), (5, 0, false));
+    assert_eq!(events[0]["model"], "embed-test");
+    assert_eq!(events[0]["tenant_id"], "t1");
+}
+
+#[tokio::test]
+async fn embedding_usage_is_estimated_when_the_model_reports_none() {
+    let stack = Stack::start(base_policy()).await;
+    let body = json!({ "model": "embed-test", "input": ["12345678", "1234"], "user": NO_USAGE });
+    let (status, _, _) = stack.embed(Some(KEY), body).await;
+    assert_eq!(status, StatusCode::OK);
+    let events = stack.usage(1).await;
+    assert_eq!(tokens(&events[0]), (3, 0, true));
+}
+
+#[tokio::test]
+async fn embeddings_honour_the_keys_scope_and_budget() {
+    let stack = Stack::start(base_policy()).await;
+    stack.scope_key(models_scope(&["embed-test"]));
+    let (status, _, _) = stack.embed(Some(SCOPED_KEY), embed_body(json!("hi"))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let other = json!({ "model": "embed-big", "input": "hi" });
+    let (status, _, reply) = stack.embed(Some(SCOPED_KEY), other).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(reply["error"]["code"], "model_not_allowed");
+    assert_eq!(stack.embeddings_seen().len(), 1);
+
+    let stack = Stack::start(base_policy()).await;
+    stack.scope_key(budget_scope(true, "key", &["embed-test"]));
+    let (status, _, reply) = stack.embed(Some(SCOPED_KEY), embed_body(json!("hi"))).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{reply}");
+    assert_eq!(reply["error"]["type"], "insufficient_quota");
+    assert!(stack.embeddings_seen().is_empty());
+
+    let stack = Stack::start(base_policy()).await;
+    stack.scope_key(budget_scope(false, "key", &["other-model"]));
+    let (status, _, reply) = stack.embed(Some(SCOPED_KEY), embed_body(json!("hi"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
+    assert_eq!(reply["error"]["code"], "model_not_priced");
+    assert!(stack.embeddings_seen().is_empty());
+
+    let events = stack.usage(0).await;
+    assert!(events.is_empty());
+}
+
+#[tokio::test]
+async fn embedding_errors_are_openai_shaped() {
+    let stack = Stack::start(base_policy()).await;
+    let (status, _, reply) = stack.embed(None, embed_body(json!("hi"))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(reply["error"]["type"], "authentication_error");
+
+    let (status, _, reply) = stack
+        .embed(Some("van_wrong"), embed_body(json!("hi")))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(reply["error"]["code"], "invalid_key");
+
+    for body in [
+        json!({ "input": "hi" }),
+        json!({ "model": "embed-test" }),
+        json!({ "model": "embed-test", "input": [] }),
+        json!({ "model": "embed-test", "input": ["a", 1] }),
+        json!(["not", "an", "object"]),
+    ] {
+        let (status, _, reply) = stack.embed(Some(KEY), body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {reply}");
+        assert_eq!(reply["error"]["type"], "invalid_request_error", "{body}");
+    }
+    assert!(stack.embeddings_seen().is_empty());
+}
+
+#[tokio::test]
+async fn a_request_the_embedding_model_rejects_comes_back_unchanged() {
+    let stack = Stack::start(base_policy()).await;
+    let body = json!({ "model": "unknown-model", "input": "hi" });
+    let (status, _, reply) = stack.embed(Some(KEY), body).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{reply}");
+    assert_eq!(reply["error"]["code"], "model_not_found");
+    assert!(stack.usage(0).await.is_empty(), "nothing was charged");
+}
+
+#[tokio::test]
+async fn an_embedding_model_outage_is_a_503_and_is_not_charged() {
+    let stack = Stack::start(base_policy()).await;
+    stack.llm.knobs.lock().unwrap().fail = true;
+    let (status, headers, reply) = stack.embed(Some(KEY), embed_body(json!("hi"))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{reply}");
+    assert_eq!(reply["error"]["type"], "api_error");
+    assert!(headers.get("retry-after").is_some());
+    assert!(stack.usage(0).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_embedding_model_outage_does_not_stop_chat() {
+    let stack = Stack::start_with(
+        base_policy(),
+        TOKEN,
+        &[("GATEWAY_CIRCUIT_FAILURE_THRESHOLD", "1")],
+    )
+    .await;
+    stack.llm.knobs.lock().unwrap().fail_embeddings = true;
+    let (status, _, _) = stack.embed(Some(KEY), embed_body(json!("hi"))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    // The embedding breaker is open now: the model is not called again.
+    let (status, _, _) = stack.embed(Some(KEY), embed_body(json!("hi"))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(stack.embeddings_seen().len(), 1);
+
+    let (status, _, reply) = stack.openai(Some(KEY), openai_body(user("hello"))).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+}
+
+#[tokio::test]
+async fn a_batch_over_the_chat_body_limit_is_accepted() {
+    let stack = Stack::start(base_policy()).await;
+    let inputs = vec!["a".repeat(2048); 1500];
+    let (status, _, reply) = stack.embed(Some(KEY), embed_body(json!(inputs))).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        stack.embeddings_seen()[0]["input"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1500
+    );
+}
+
+#[tokio::test]
+async fn a_body_over_the_embedding_limit_is_refused_in_the_openai_shape() {
+    let stack = Stack::start_with(
+        base_policy(),
+        TOKEN,
+        &[("GATEWAY_EMBEDDING_MAX_BODY_BYTES", "1024")],
+    )
+    .await;
+    let (status, _, reply) = stack
+        .embed(Some(KEY), embed_body(json!("a".repeat(2048))))
+        .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{reply}");
+    assert_eq!(reply["error"]["code"], "request_too_large");
+    assert_eq!(reply["error"]["type"], "invalid_request_error");
+    assert!(stack.embeddings_seen().is_empty());
+}
+
+#[tokio::test]
+async fn the_embedding_limit_does_not_apply_before_authentication() {
+    let stack = Stack::start_with(
+        base_policy(),
+        TOKEN,
+        &[("GATEWAY_EMBEDDING_MAX_BODY_BYTES", "1024")],
+    )
+    .await;
+    let (status, _, reply) = stack.embed(None, embed_body(json!("a".repeat(2048)))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{reply}");
+}
+
+#[tokio::test]
+async fn the_chat_body_limit_is_unchanged() {
+    let stack = Stack::start(base_policy()).await;
+    let body = openai_body(user(&"a".repeat(3 * 1024 * 1024)));
+    let response = stack
+        .http
+        .post(format!("{}/v1/chat/completions", stack.url))
+        .bearer_auth(KEY)
+        .json(&body)
+        .send()
+        .await;
+    // The server may close the connection while the body is still being sent,
+    // in which case the client sees that rather than the 413.
+    if let Ok(response) = response {
+        assert_eq!(response.status().as_u16(), 413);
+    }
+    assert!(stack.model_saw().is_empty());
 }

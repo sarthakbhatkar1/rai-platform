@@ -104,7 +104,22 @@ class PiiScanner(BaseScanner):
     async def _scan_impl(
         self, content: str, *, direction: str, parameters: dict[str, Any]
     ) -> tuple[Verdict, float, list[str], str | None]:
-        """Detect PII and return a REDACT verdict when entities are found."""
+        """Detect PII and redact it, or block on it if the parameters ask to.
+
+        With the parameter ``action`` set to ``block``, text holding PII is
+        refused rather than sent on with the PII replaced. For embeddings, say,
+        where redaction changes the vector that gets stored.
+        """
+
+        verdict, confidence, triggered, redacted = await self._detect(content, parameters)
+        if verdict is Verdict.REDACT and parameters.get("action") == "block":
+            return Verdict.BLOCK, confidence, triggered, None
+        return verdict, confidence, triggered, redacted
+
+    async def _detect(
+        self, content: str, parameters: dict[str, Any]
+    ) -> tuple[Verdict, float, list[str], str | None]:
+        """Find the entities the parameters ask for and redact them."""
 
         entities = parameters.get("entities") or DEFAULT_ENTITIES
         # Presidio confidence below which a match is ignored. 0 keeps every

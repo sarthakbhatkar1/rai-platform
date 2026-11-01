@@ -1,5 +1,5 @@
-//! HTTP client for the model, speaking the OpenAI chat completions protocol
-//! (today through the LiteLLM proxy). The turn id is sent as an idempotency
+//! HTTP client for the model, speaking the OpenAI protocol (today through the
+//! LiteLLM proxy). The turn id is sent as an idempotency
 //! key. Unavailability becomes a 503 with Retry-After; a request the model
 //! rejects (a bad parameter, an unknown model) is passed back as it came.
 
@@ -40,6 +40,7 @@ pub struct LlmClient {
     /// so a long generation is not cut off while it is still flowing.
     stream_http: reqwest::Client,
     chat_url: Url,
+    embeddings_url: Url,
 }
 
 impl LlmClient {
@@ -55,16 +56,19 @@ impl LlmClient {
             .map_err(|e| e.to_string())?;
         // Appended to the base URL's path, so a base URL with a path prefix
         // works as it does with the Python gateway.
-        let mut chat_url = Url::parse(base_url).map_err(|e| format!("{base_url}: {e}"))?;
-        chat_url
-            .path_segments_mut()
-            .map_err(|()| format!("{base_url} cannot be a base URL"))?
-            .pop_if_empty()
-            .extend(["v1", "chat", "completions"]);
+        let endpoint = |path: &[&str]| {
+            let mut url = Url::parse(base_url).map_err(|e| format!("{base_url}: {e}"))?;
+            url.path_segments_mut()
+                .map_err(|()| format!("{base_url} cannot be a base URL"))?
+                .pop_if_empty()
+                .extend(path);
+            Ok::<_, String>(url)
+        };
         Ok(Self {
             http,
             stream_http,
-            chat_url,
+            chat_url: endpoint(&["v1", "chat", "completions"])?,
+            embeddings_url: endpoint(&["v1", "embeddings"])?,
         })
     }
 
@@ -75,7 +79,18 @@ impl LlmClient {
         body: &Value,
         turn_id: Uuid,
     ) -> Result<Value, GatewayError> {
-        let response = self.send(&self.http, body, turn_id).await?;
+        let response = self.send(&self.http, &self.chat_url, body, turn_id).await?;
+        response
+            .json()
+            .await
+            .map_err(|e| unavailable(format!("litellm transport error: {e}")))
+    }
+
+    /// Send an embeddings request body and return the OpenAI shaped response.
+    pub async fn embeddings(&self, body: &Value, turn_id: Uuid) -> Result<Value, GatewayError> {
+        let response = self
+            .send(&self.http, &self.embeddings_url, body, turn_id)
+            .await?;
         response
             .json()
             .await
@@ -90,7 +105,9 @@ impl LlmClient {
         body: &Value,
         turn_id: Uuid,
     ) -> Result<reqwest::Response, GatewayError> {
-        let response = self.send(&self.stream_http, body, turn_id).await?;
+        let response = self
+            .send(&self.stream_http, &self.chat_url, body, turn_id)
+            .await?;
         let content_type = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -109,11 +126,12 @@ impl LlmClient {
     async fn send(
         &self,
         http: &reqwest::Client,
+        url: &Url,
         body: &Value,
         turn_id: Uuid,
     ) -> Result<reqwest::Response, GatewayError> {
         let response = http
-            .post(self.chat_url.clone())
+            .post(url.clone())
             .header("x-idempotency-key", turn_id.to_string())
             .json(body)
             .send()

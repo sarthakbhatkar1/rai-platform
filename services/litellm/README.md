@@ -13,7 +13,9 @@ YAML config, not code.
 
 ## Providers
 
-Azure OpenAI, OpenAI, Anthropic, Databricks, Cohere.
+Azure OpenAI, OpenAI, Anthropic, Databricks, Cohere. OpenAI's embedding models
+are listed too, for the gateway's `/v1/embeddings`; any embedding model LiteLLM
+supports can be added to `config/model_list.yaml` the same way.
 
 ## Production mitigations
 

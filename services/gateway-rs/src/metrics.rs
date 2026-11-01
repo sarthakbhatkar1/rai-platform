@@ -103,6 +103,7 @@ const ROUTES: &[&str] = &[
     "/v1/chat",
     "/v1/complete",
     "/v1/chat/completions",
+    "/v1/embeddings",
     "/health/live",
     "/health/ready",
     "/metrics",

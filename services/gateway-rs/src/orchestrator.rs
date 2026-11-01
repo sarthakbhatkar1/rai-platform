@@ -13,6 +13,7 @@
 //!   redactions of the stages before it.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -67,6 +68,10 @@ impl TurnRequest {
 pub struct Outcome {
     pub verdict: Verdict,
     pub redacted_content: Option<String>,
+    /// A guardrail blocked the main content itself, rather than an extra
+    /// content. False when the scan failed: then no guardrail judged any text,
+    /// and only `verdict` says what happens to the turn.
+    pub content_blocked: bool,
     pub triggered_rules: Vec<String>,
     pub latency_ms: i64,
     pub extra_results: Vec<SegmentResult>,
@@ -80,6 +85,7 @@ impl Default for Outcome {
         Self {
             verdict: Verdict::Pass,
             redacted_content: None,
+            content_blocked: false,
             triggered_rules: Vec::new(),
             latency_ms: 0,
             extra_results: Vec::new(),
@@ -155,6 +161,11 @@ pub struct Dependencies {
     pub guardrail_breaker: CircuitBreaker,
     pub llm: LlmClient,
     pub llm_breaker: CircuitBreaker,
+    /// Separate from the chat breaker: chat and embeddings are often different
+    /// providers, so one being down must not stop the other.
+    pub embedding_breaker: CircuitBreaker,
+    /// How many scan calls one embeddings request runs at a time.
+    pub embedding_scan_concurrency: usize,
     pub stream: StreamSettings,
     pub usage: UsageRecorder,
 }
@@ -268,7 +279,7 @@ impl<'a> GuardrailGate<'a> {
         outcome
     }
 
-    async fn scan_unrecorded(&self, scan: ScanRequest<'_>) -> Outcome {
+    pub(crate) async fn scan_unrecorded(&self, scan: ScanRequest<'_>) -> Outcome {
         if scan.guardrail_ids.is_empty() {
             return Outcome::default();
         }
@@ -285,6 +296,7 @@ impl<'a> GuardrailGate<'a> {
                     ..Outcome::default()
                 };
                 for r in response.results {
+                    outcome.content_blocked |= r.verdict == Some(Verdict::Block);
                     outcome.triggered_rules.extend(r.triggered_rules);
                     if r.redacted_content.is_some() {
                         outcome.redacted_content = r.redacted_content;
@@ -387,6 +399,30 @@ impl Drop for LlmCall {
     }
 }
 
+/// Run a model call through a circuit breaker. A request the model rejects is
+/// the caller's mistake, not an outage, so it does not count as a failure and
+/// trip the breaker for every tenant.
+pub(crate) async fn through_breaker<T>(
+    breaker: &CircuitBreaker,
+    call: impl Future<Output = Result<T, GatewayError>>,
+) -> Result<T, GatewayError> {
+    let call = async {
+        match call.await {
+            Err(rejected @ GatewayError::UpstreamRejected { .. }) => Ok(Err(rejected)),
+            other => other.map(Ok),
+        }
+    };
+    match breaker.call(call).await {
+        Ok(result) => result,
+        Err(GatewayError::CircuitOpen { .. }) => Err(GatewayError::UpstreamUnavailable {
+            target: "litellm",
+            message: "litellm circuit open".into(),
+            retry_after_seconds: 2,
+        }),
+        Err(error) => Err(error),
+    }
+}
+
 /// Call the model through its circuit breaker, with redacted messages
 /// replaced so the model only sees their redacted versions. A streamed call
 /// returns once the model starts answering.
@@ -402,7 +438,7 @@ async fn invoke(
     let meter = UsageMeter::start(&deps.usage, request);
     let body = upstream_body(request, redactions);
     let call = async {
-        let reply = if request.streams() {
+        if request.streams() {
             deps.llm
                 .chat_completion_stream(&body, request.turn_id)
                 .await
@@ -412,24 +448,9 @@ async fn invoke(
                 .chat_completion(&body, request.turn_id)
                 .await
                 .map(Raw::Complete)
-        };
-        match reply {
-            // A request the model rejects is the caller's mistake, not an
-            // outage, so it must not trip the breaker for every tenant.
-            Err(rejected @ GatewayError::UpstreamRejected { .. }) => Ok(Err(rejected)),
-            other => other.map(Ok),
         }
     };
-    let result = match deps.llm_breaker.call(call).await {
-        Ok(result) => result,
-        Err(GatewayError::CircuitOpen { .. }) => Err(GatewayError::UpstreamUnavailable {
-            target: "litellm",
-            message: "litellm circuit open".into(),
-            retry_after_seconds: 2,
-        }),
-        Err(error) => Err(error),
-    };
-    match result {
+    match through_breaker(&deps.llm_breaker, call).await {
         Ok(Raw::Complete(completion)) => {
             let reported = completion.get("usage").and_then(Usage::reported);
             meter.settle(reported, completion_chars(&completion));
@@ -568,7 +589,7 @@ fn success(
     }
 }
 
-fn turn_started(request: &TurnRequest, mode: ExecutionMode) {
+pub(crate) fn turn_started(request: &TurnRequest, mode: ExecutionMode) {
     tracing::info!(
         tenant_id = %request.tenant_id,
         turn_id = %request.turn_id,

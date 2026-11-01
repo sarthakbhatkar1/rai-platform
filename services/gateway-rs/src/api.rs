@@ -5,17 +5,18 @@
 //! orchestrator.
 //!
 //! Two APIs share the same pipeline. `/v1/chat` and `/v1/complete` are the
-//! VanLLM API, identical to the Python gateway's. `/v1/chat/completions` is
-//! OpenAI compatible: standard bodies and errors, with the guardrail results
-//! in `x-vanllm-*` response headers, so OpenAI SDKs work by changing only
-//! their base URL.
+//! VanLLM API, identical to the Python gateway's. `/v1/chat/completions` and
+//! `/v1/embeddings` are OpenAI compatible: standard bodies and errors, with the
+//! guardrail results in `x-vanllm-*` response headers, so OpenAI SDKs work by
+//! changing only their base URL.
 
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::extract::{Request, State};
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -33,6 +34,7 @@ use uuid::Uuid;
 use crate::clients::guardrail::Verdict;
 use crate::clients::llm::{Message, Passthrough, message_text};
 use crate::clients::management::{KeyScope, ManagementClient, VerifiedKey};
+use crate::embeddings::{self, EmbeddingReply, EmbeddingRequest, EmbeddingResult};
 use crate::error::{GatewayError, error_response, openai_error_response};
 use crate::metrics::{self, AUTH_FAILURES, RATE_LIMITED};
 use crate::orchestrator::{self, ChatResponse, Dependencies, StreamTurn, TurnRequest, VanllmMeta};
@@ -44,6 +46,7 @@ use crate::rate_limiter::{RateLimiter, Subject, estimated_tokens};
 pub struct AppState {
     pub api_key_header: String,
     pub api_key_pepper: String,
+    pub embedding_max_body_bytes: usize,
     pub management: ManagementClient,
     pub policy_cache: Arc<PolicyCache>,
     pub rate_limiter: RateLimiter,
@@ -58,9 +61,10 @@ const PUBLIC_PATHS: &[&str] = &["/health/live", "/health/ready", "/metrics"];
 /// the tenant is found from the key alone.
 const TENANT_HEADER: &str = "x-vanllm-tenant";
 
-/// The OpenAI compatible route. Its errors, including authentication
+/// The OpenAI compatible routes. Their errors, including authentication
 /// errors, are OpenAI shaped.
 const OPENAI_CHAT_PATH: &str = "/v1/chat/completions";
+const OPENAI_EMBEDDINGS_PATH: &str = "/v1/embeddings";
 
 /// Optional header tying an OpenAI request to a conversation in the audit log.
 const CONVERSATION_HEADER: &str = "x-vanllm-conversation-id";
@@ -70,10 +74,17 @@ const CONVERSATION_HEADER: &str = "x-vanllm-conversation-id";
 struct AuthenticatedKey(VerifiedKey);
 
 pub fn router(state: Arc<AppState>) -> Router {
+    // Ingestion batches are far larger than chat requests, so this route has
+    // its own limit in place of the default 2 MB.
+    let embeddings_limit = DefaultBodyLimit::max(state.embedding_max_body_bytes);
     Router::new()
         .route("/v1/chat", post(chat))
         .route("/v1/complete", post(complete))
         .route(OPENAI_CHAT_PATH, post(chat_completions))
+        .route(
+            OPENAI_EMBEDDINGS_PATH,
+            post(create_embeddings).layer(embeddings_limit),
+        )
         .route("/health/live", get(health_live))
         .route("/health/ready", get(health_ready))
         .route("/metrics", get(metrics_text))
@@ -119,7 +130,7 @@ async fn authenticate(
     if PUBLIC_PATHS.contains(&path) {
         return next.run(request).await;
     }
-    let render = if path == OPENAI_CHAT_PATH {
+    let render = if path == OPENAI_CHAT_PATH || path == OPENAI_EMBEDDINGS_PATH {
         openai_error_response
     } else {
         error_response
@@ -288,6 +299,75 @@ async fn chat_completions(
     }
 }
 
+/// OpenAI compatible embeddings: the text is scanned, then sent to the model.
+async fn create_embeddings(
+    State(state): State<Arc<AppState>>,
+    Extension(key): Extension<AuthenticatedKey>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let body = match body {
+        Ok(body) => body,
+        Err(rejection) => {
+            return openai_error_response(
+                rejection.status(),
+                "request_too_large",
+                "The request could not be read: it may be over the size limit for embeddings.",
+            );
+        }
+    };
+    match embedding_turn(&state, key.0, &headers, &body).await {
+        Ok(reply) => embedding_response(reply),
+        Err(error) => error.into_openai_response(),
+    }
+}
+
+async fn embedding_turn(
+    state: &AppState,
+    key: VerifiedKey,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Result<EmbeddingReply, GatewayError> {
+    let Value::Object(params) = parse::<Value>(body)? else {
+        return Err(invalid("the request body must be a JSON object"));
+    };
+    let (request, texts) = EmbeddingRequest::parse(params)?;
+    let policy = state.policy_cache.get(&key.tenant_id).await?;
+    // Before the limits are charged, so a refused request uses up none.
+    request.check_scannable(&policy)?;
+    let mut turn = TurnRequest {
+        tenant_id: key.tenant_id,
+        conversation_id: conversation_id(headers)?,
+        turn_id: Uuid::new_v4(),
+        key_id: key.scope.key_id,
+        messages: texts
+            .into_iter()
+            .map(|content| Message {
+                role: "input".into(),
+                content,
+            })
+            .collect(),
+        model: request.model.clone(),
+        passthrough: None,
+    };
+    let tokens = request.estimated_tokens;
+    let policy = admit_turn(state, &mut turn, &key.scope, tokens).await?;
+    embeddings::execute(&state.deps, turn, request, &policy).await
+}
+
+fn embedding_response(reply: EmbeddingReply) -> Response {
+    let mut http = match &reply.result {
+        EmbeddingResult::Embedded(embeddings) => (StatusCode::OK, Json(embeddings)).into_response(),
+        EmbeddingResult::Blocked { inputs } => openai_error_response(
+            StatusCode::BAD_REQUEST,
+            "content_policy_violation",
+            &embeddings::blocked_message(inputs),
+        ),
+    };
+    set_vanllm_headers(&mut http, &reply.meta);
+    http
+}
+
 fn invalid(message: &str) -> GatewayError {
     GatewayError::InvalidRequest {
         message: message.into(),
@@ -335,14 +415,9 @@ async fn openai_turn(
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let conversation_id = header_value(headers, CONVERSATION_HEADER)
-        .map(|value| {
-            Uuid::parse_str(value).map_err(|_| invalid("x-vanllm-conversation-id must be a UUID"))
-        })
-        .transpose()?;
     let turn = TurnRequest {
         tenant_id: key.tenant_id,
-        conversation_id,
+        conversation_id: conversation_id(headers)?,
         turn_id: Uuid::new_v4(),
         key_id: key.scope.key_id,
         messages: scanned,
@@ -358,6 +433,15 @@ async fn openai_turn(
         let response = orchestrator::execute(&state.deps, turn, &policy).await?;
         Ok(OpenAiReply::Complete(response))
     }
+}
+
+/// The conversation the caller tied an OpenAI request to, if any.
+fn conversation_id(headers: &HeaderMap) -> Result<Option<Uuid>, GatewayError> {
+    header_value(headers, CONVERSATION_HEADER)
+        .map(|value| {
+            Uuid::parse_str(value).map_err(|_| invalid("x-vanllm-conversation-id must be a UUID"))
+        })
+        .transpose()
 }
 
 /// The OpenAI shaped response: the completion as the model returned it (with
@@ -441,6 +525,17 @@ async fn prepare_turn(
     turn: &mut TurnRequest,
     scope: &KeyScope,
 ) -> Result<Arc<TenantPolicy>, GatewayError> {
+    let tokens = estimated_tokens(turn.messages.iter().map(|m| m.content.as_str()));
+    admit_turn(state, turn, scope, tokens).await
+}
+
+/// [`prepare_turn`], for a turn whose size in tokens is already known.
+async fn admit_turn(
+    state: &AppState,
+    turn: &mut TurnRequest,
+    scope: &KeyScope,
+    tokens: u64,
+) -> Result<Arc<TenantPolicy>, GatewayError> {
     let policy = state.policy_cache.get(&turn.tenant_id).await?;
     if turn.model.is_empty() {
         turn.model.clone_from(&policy.default_model);
@@ -488,7 +583,6 @@ async fn prepare_turn(
     limiter
         .check_request(tenant, limits.requests_per_minute)
         .await?;
-    let tokens = estimated_tokens(turn.messages.iter().map(|m| m.content.as_str()));
     if let Some(key) = key {
         limiter
             .check_tokens(key, tokens, scope.tokens_per_minute)

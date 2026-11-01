@@ -47,6 +47,9 @@ pub struct Settings {
     pub stream_context_chars: usize,
 
     /// How often queued usage events are sent to management.
+    pub embedding_max_body_bytes: usize,
+    pub embedding_scan_concurrency: usize,
+
     pub usage_flush_interval: Duration,
     /// How many usage events may wait to be sent; more are dropped.
     pub usage_queue_size: usize,
@@ -114,6 +117,17 @@ impl Settings {
             )?,
             stream_context_chars: env.parse("STREAM_CONTEXT_CHARS", 128, "integer")?,
 
+            embedding_max_body_bytes: env.parse(
+                "EMBEDDING_MAX_BODY_BYTES",
+                32 * 1024 * 1024,
+                "positive integer",
+            )?,
+            embedding_scan_concurrency: env.parse(
+                "EMBEDDING_SCAN_CONCURRENCY",
+                4,
+                "positive integer",
+            )?,
+
             usage_flush_interval: env.seconds("USAGE_FLUSH_INTERVAL_SECONDS", 1.0)?,
             usage_queue_size: env.parse("USAGE_QUEUE_SIZE", 10_000, "positive integer")?,
 
@@ -130,6 +144,14 @@ impl Settings {
                 settings.stream_first_window_chars,
             ),
             ("GATEWAY_USAGE_QUEUE_SIZE", settings.usage_queue_size),
+            (
+                "GATEWAY_EMBEDDING_MAX_BODY_BYTES",
+                settings.embedding_max_body_bytes,
+            ),
+            (
+                "GATEWAY_EMBEDDING_SCAN_CONCURRENCY",
+                settings.embedding_scan_concurrency,
+            ),
         ] {
             if value == 0 {
                 return Err(ConfigError::Invalid {

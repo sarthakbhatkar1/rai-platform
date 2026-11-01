@@ -16,6 +16,17 @@ model_list:
       model: openai/gpt-4o-mini
       api_key: os.environ/OPENAI_API_KEY
 
+  # OpenAI embeddings, served through the gateway's /v1/embeddings.
+  - model_name: text-embedding-3-small
+    litellm_params:
+      model: openai/text-embedding-3-small
+      api_key: os.environ/OPENAI_API_KEY
+
+  - model_name: text-embedding-3-large
+    litellm_params:
+      model: openai/text-embedding-3-large
+      api_key: os.environ/OPENAI_API_KEY
+
   # Azure OpenAI, used as a fallback for the OpenAI direct deployments.
   - model_name: gpt-4o-azure
     litellm_params:
