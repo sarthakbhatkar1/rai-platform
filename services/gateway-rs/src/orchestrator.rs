@@ -26,8 +26,8 @@ use uuid::Uuid;
 use crate::circuit_breaker::CircuitBreaker;
 use crate::clients::guardrail::{GuardrailClient, ScanRequest, SegmentResult, Verdict};
 use crate::clients::llm::{
-    LlmClient, Message, Passthrough, choice_count, completion_text, with_completion_text,
-    with_message_text,
+    Generation, LlmClient, Message, ModelInput, Passthrough, PromptForm, choice_count,
+    completion_text, with_completion_text, with_message_text,
 };
 use crate::error::GatewayError;
 use crate::metrics::{GUARDRAIL_DEGRADED, VERDICTS};
@@ -132,6 +132,14 @@ impl TurnRequest {
             .is_some_and(|p| p.params.get("stream").and_then(Value::as_bool) == Some(true))
     }
 
+    /// Which of the model's generation routes the turn goes to.
+    pub fn generation(&self) -> Generation {
+        match self.passthrough.as_ref().map(|p| &p.input) {
+            Some(ModelInput::Prompt { .. }) => Generation::Text,
+            _ => Generation::Chat,
+        }
+    }
+
     /// Whether the caller asked for the usage event at the end of a stream.
     /// The model is always asked for it, for usage tracking, but the caller
     /// only gets it if they asked.
@@ -161,11 +169,14 @@ pub struct Dependencies {
     pub guardrail_breaker: CircuitBreaker,
     pub llm: LlmClient,
     pub llm_breaker: CircuitBreaker,
-    /// Separate from the chat breaker: chat and embeddings are often different
-    /// providers, so one being down must not stop the other.
+    /// Each of these is separate from the chat breaker and from the others:
+    /// they are often different providers, so one being down must not stop the
+    /// rest.
     pub embedding_breaker: CircuitBreaker,
-    /// How many scan calls one embeddings request runs at a time.
-    pub embedding_scan_concurrency: usize,
+    pub moderation_breaker: CircuitBreaker,
+    pub rerank_breaker: CircuitBreaker,
+    /// How many scan calls one request to those routes runs at a time.
+    pub non_generative_scan_concurrency: usize,
     pub stream: StreamSettings,
     pub usage: UsageRecorder,
 }
@@ -438,14 +449,15 @@ async fn invoke(
     let meter = UsageMeter::start(&deps.usage, request);
     let body = upstream_body(request, redactions);
     let call = async {
+        let generation = request.generation();
         if request.streams() {
             deps.llm
-                .chat_completion_stream(&body, request.turn_id)
+                .generate_stream(generation, &body, request.turn_id)
                 .await
                 .map(Raw::Stream)
         } else {
             deps.llm
-                .chat_completion(&body, request.turn_id)
+                .generate(generation, &body, request.turn_id)
                 .await
                 .map(Raw::Complete)
         }
@@ -470,8 +482,8 @@ enum Raw {
     Stream(reqwest::Response),
 }
 
-/// The chat completions body for the model, with every redacted message
-/// replaced by its redacted version.
+/// The body for the model, with every redacted message replaced by its
+/// redacted version.
 fn upstream_body(request: &TurnRequest, redactions: &BTreeMap<usize, String>) -> Value {
     let Some(passthrough) = &request.passthrough else {
         let mut messages = request.messages.clone();
@@ -482,18 +494,41 @@ fn upstream_body(request: &TurnRequest, redactions: &BTreeMap<usize, String>) ->
         }
         return json!({ "model": request.model, "messages": messages });
     };
-    let messages = passthrough
-        .messages
-        .iter()
-        .enumerate()
-        .map(|(index, message)| match redactions.get(&index) {
-            Some(text) => with_message_text(message, text),
-            None => message.clone(),
-        })
-        .collect();
     let mut body = passthrough.params.clone();
     body.insert("model".into(), Value::String(request.model.clone()));
-    body.insert("messages".into(), Value::Array(messages));
+    match &passthrough.input {
+        ModelInput::Messages(messages) => {
+            let messages = messages
+                .iter()
+                .enumerate()
+                .map(|(index, message)| match redactions.get(&index) {
+                    Some(text) => with_message_text(message, text),
+                    None => message.clone(),
+                })
+                .collect();
+            body.insert("messages".into(), Value::Array(messages));
+        }
+        ModelInput::Prompt { form, has_suffix } => {
+            let mut texts: Vec<Value> = request
+                .messages
+                .iter()
+                .enumerate()
+                .map(|(index, message)| {
+                    let text = redactions.get(&index).unwrap_or(&message.content);
+                    Value::String(text.clone())
+                })
+                .collect();
+            if *has_suffix && let Some(suffix) = texts.pop() {
+                body.insert("suffix".into(), suffix);
+            }
+            let prompt = match form {
+                PromptForm::One => texts.into_iter().next().unwrap_or(Value::Null),
+                PromptForm::Many => Value::Array(texts),
+                PromptForm::Tokens(ids) => ids.clone(),
+            };
+            body.insert("prompt".into(), prompt);
+        }
+    }
     if request.streams() {
         // Ask for the usage event at the end of the stream, for usage
         // tracking, keeping any other stream options the caller set.

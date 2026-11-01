@@ -27,6 +27,18 @@ model_list:
       model: openai/text-embedding-3-large
       api_key: os.environ/OPENAI_API_KEY
 
+  # OpenAI's one model still on the legacy /v1/completions route.
+  - model_name: gpt-3.5-turbo-instruct
+    litellm_params:
+      model: text-completion-openai/gpt-3.5-turbo-instruct
+      api_key: os.environ/OPENAI_API_KEY
+
+  # OpenAI moderations. The gateway asks for this model when a request names none.
+  - model_name: omni-moderation-latest
+    litellm_params:
+      model: openai/omni-moderation-latest
+      api_key: os.environ/OPENAI_API_KEY
+
   # Azure OpenAI, used as a fallback for the OpenAI direct deployments.
   - model_name: gpt-4o-azure
     litellm_params:
@@ -59,4 +71,10 @@ model_list:
   - model_name: cohere-command-r
     litellm_params:
       model: cohere/command-r
+      api_key: os.environ/COHERE_API_KEY
+
+  # Cohere rerank, served through the gateway's /v1/rerank.
+  - model_name: rerank-v3.5
+    litellm_params:
+      model: cohere/rerank-v3.5
       api_key: os.environ/COHERE_API_KEY

@@ -99,7 +99,7 @@ async def test_startup_refuses_to_run_without_tokens(make_settings) -> None:
             pass
 
 
-async def test_a_policy_keeps_its_embedding_guardrails(client) -> None:
+async def test_a_policy_keeps_its_non_generative_guardrails(client) -> None:
     """The gateway tells unset (the PII default) from an empty list (no scanning)."""
 
     await client.post("/v1/tenants", json={"tenant_id": "t1", "name": "T1"}, headers=_ADMIN)
@@ -111,13 +111,12 @@ async def test_a_policy_keeps_its_embedding_guardrails(client) -> None:
         )
         assert response.status_code == 201, response.text
         active = await client.get("/v1/tenants/t1/policy", headers=_ADMIN)
-        return active.json()["embedding_guardrails"]
+        return active.json()["non_generative_guardrails"]
 
     assert await stored({}) is None
-    assert await stored({"embedding_guardrails": []}) == []
-    chosen = await stored(
-        {"embedding_guardrails": [{"guardrail_id": "pii-v1", "parameters": {"action": "block"}}]}
-    )
+    assert await stored({"non_generative_guardrails": []}) == []
+    pii = {"guardrail_id": "pii-v1", "parameters": {"action": "block"}}
+    chosen = await stored({"non_generative_guardrails": [pii]})
     assert chosen[0]["guardrail_id"] == "pii-v1"
     assert chosen[0]["parameters"] == {"action": "block"}
 

@@ -106,13 +106,14 @@ class TenantPolicy(BaseModel):
     output_guardrails: list[GuardrailConfig] = Field(
         default_factory=list, description="Guardrails applied to model output."
     )
-    embedding_guardrails: list[GuardrailConfig] | None = Field(
+    non_generative_guardrails: list[GuardrailConfig] | None = Field(
         default=None,
         description=(
-            "Guardrails applied to text sent to an embedding model. Unset means "
-            "the enabled input guardrails that look for PII (REDACTING_GUARDRAILS); "
-            "an empty list scans nothing. They always finish before the model is "
-            "called, whatever the execution mode."
+            "Guardrails applied to text sent to a model that generates none: "
+            "embeddings, moderations, and rerank. Unset means the enabled input "
+            "guardrails that look for PII (REDACTING_GUARDRAILS); an empty list "
+            "scans nothing. They always finish before the model is called, "
+            "whatever the execution mode."
         ),
     )
     stages: list[ExecutionStage] = Field(

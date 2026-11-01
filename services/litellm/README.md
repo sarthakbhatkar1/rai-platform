@@ -13,9 +13,13 @@ YAML config, not code.
 
 ## Providers
 
-Azure OpenAI, OpenAI, Anthropic, Databricks, Cohere. OpenAI's embedding models
-are listed too, for the gateway's `/v1/embeddings`; any embedding model LiteLLM
-supports can be added to `config/model_list.yaml` the same way.
+Azure OpenAI, OpenAI, Anthropic, Databricks, Cohere. OpenAI's embedding and
+moderation models and Cohere's rerank are listed too, for the gateway's routes
+that serve them; any model LiteLLM supports can be added to
+`config/model_list.yaml` the same way.
+
+The gateway calls this proxy with `GATEWAY_LITELLM_API_KEY`, which must equal
+`LITELLM_MASTER_KEY`. The proxy refuses every call without it.
 
 ## Production mitigations
 

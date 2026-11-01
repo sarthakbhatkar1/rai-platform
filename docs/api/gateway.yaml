@@ -144,6 +144,352 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OpenAIError"
+  /v1/models:
+    get:
+      summary: The models this API key may use
+      description: >
+        The models the model server offers, in the OpenAI format, less any
+        outside the key's allowlist and, for a key or tenant with a budget, any
+        without a price. Rust gateway only.
+      operationId: listModels
+      responses:
+        "200":
+          description: An OpenAI model list
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          description: Missing or invalid API key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "503":
+          description: The model server is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+  /v1/models/{model}:
+    get:
+      summary: One model this API key may use
+      description: >
+        A model the key may not use gets the same 404 as one that does not
+        exist. Model names may hold slashes. Rust gateway only.
+      operationId: retrieveModel
+      parameters:
+        - name: model
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: An OpenAI model
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          description: Missing or invalid API key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "404":
+          description: No such model, or this key may not use it (code model_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "503":
+          description: The model server is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+  /v1/completions:
+    post:
+      summary: OpenAI compatible legacy completion with guardrails
+      description: >
+        A prompt rather than messages, through the same guardrails as chat
+        completions, in every execution mode: every prompt and the suffix are
+        scanned on the way in, every choice on the way out. With stream true
+        the reply is released in scanned windows, as for chat completions. A
+        prompt given as token ids returns 400 unless no input guardrail would
+        run, because guardrails cannot read it. Rust gateway only.
+      operationId: createCompletion
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [model, prompt]
+              additionalProperties: true
+              properties:
+                model:
+                  type: string
+                prompt:
+                  oneOf:
+                    - type: string
+                    - type: array
+                      items:
+                        type: string
+                    - type: array
+                      items:
+                        type: integer
+                    - type: array
+                      items:
+                        type: array
+                        items:
+                          type: integer
+                suffix:
+                  type: string
+      responses:
+        "200":
+          description: >
+            The model's reply as it returned it. Guardrail results are in the
+            same x-vanllm-* headers as chat completions.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          description: >
+            Invalid request, or blocked by guardrail policy (code
+            content_policy_violation, with the x-vanllm-* headers). The message
+            names what was blocked, never what it held.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "401":
+          description: Missing or invalid API key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "403":
+          description: >
+            The API key may not use the requested model (code
+            model_not_allowed), or the key or its tenant has a budget and the
+            model has no price (code model_not_priced).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "413":
+          description: The body is over the size limit (code request_too_large)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "429":
+          description: >
+            A rate limit is exceeded (type rate_limit_error, with Retry-After),
+            or a budget is used up (code budget_exceeded, type
+            insufficient_quota, no Retry-After).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "503":
+          description: A required upstream dependency is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+  /v1/moderations:
+    post:
+      summary: OpenAI compatible moderation
+      description: >
+        Takes and returns the OpenAI moderations format. The text is scanned
+        first, as for embeddings: by the policy's non_generative_guardrails, by
+        default the PII guardrail only. Text parts are scanned; image parts are
+        forwarded unscanned. Without a model, omni-moderation-latest is used, so
+        a key's allowlist and prices apply to it. Rust gateway only.
+      operationId: createModeration
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [input]
+              additionalProperties: true
+              properties:
+                model:
+                  type: string
+                input:
+                  oneOf:
+                    - type: string
+                    - type: array
+                      minItems: 1
+                      maxItems: 2048
+                      items:
+                        type: string
+                    - type: array
+                      minItems: 1
+                      maxItems: 2048
+                      items:
+                        type: object
+                        required: [type]
+                        additionalProperties: true
+      responses:
+        "200":
+          description: >
+            The model's reply as it returned it. Guardrail results are in the
+            same x-vanllm-* headers as chat completions, without the output
+            verdict.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          description: >
+            Invalid request, or blocked by guardrail policy (code
+            content_policy_violation, with the x-vanllm-* headers). The message
+            names what was blocked, never what it held.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "401":
+          description: Missing or invalid API key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "403":
+          description: >
+            The API key may not use the requested model (code
+            model_not_allowed), or the key or its tenant has a budget and the
+            model has no price (code model_not_priced).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "413":
+          description: The body is over the size limit (code request_too_large)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "429":
+          description: >
+            A rate limit is exceeded (type rate_limit_error, with Retry-After),
+            or a budget is used up (code budget_exceeded, type
+            insufficient_quota, no Retry-After).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "503":
+          description: A required upstream dependency is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+  /v1/rerank:
+    post:
+      summary: Rerank documents against a query
+      description: >
+        Takes and returns Cohere's rerank format, which LiteLLM uses for every
+        rerank provider; OpenAI has no equivalent. The query and every field of
+        every document are scanned first, as for embeddings: by the policy's
+        non_generative_guardrails, by default the PII guardrail only. Documents
+        a caller asks to get back are the ones the model saw, redactions
+        included. Rust gateway only.
+      operationId: rerank
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [model, query, documents]
+              additionalProperties: true
+              properties:
+                model:
+                  type: string
+                query:
+                  type: string
+                top_n:
+                  type: integer
+                return_documents:
+                  type: boolean
+                documents:
+                  type: array
+                  minItems: 1
+                  maxItems: 2048
+                  items:
+                    oneOf:
+                      - type: string
+                      - type: object
+                        additionalProperties:
+                          type: string
+      responses:
+        "200":
+          description: >
+            The model's reply as it returned it. Guardrail results are in the
+            same x-vanllm-* headers as chat completions, without the output
+            verdict.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          description: >
+            Invalid request, or blocked by guardrail policy (code
+            content_policy_violation, with the x-vanllm-* headers). The message
+            names what was blocked, never what it held.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "401":
+          description: Missing or invalid API key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "403":
+          description: >
+            The API key may not use the requested model (code
+            model_not_allowed), or the key or its tenant has a budget and the
+            model has no price (code model_not_priced).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "413":
+          description: The body is over the size limit (code request_too_large)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "429":
+          description: >
+            A rate limit is exceeded (type rate_limit_error, with Retry-After),
+            or a budget is used up (code budget_exceeded, type
+            insufficient_quota, no Retry-After).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
+        "503":
+          description: A required upstream dependency is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenAIError"
   /v1/embeddings:
     post:
       summary: OpenAI compatible embeddings with guardrails
@@ -151,12 +497,12 @@ paths:
         Takes and returns the OpenAI embeddings format. Every request field is
         forwarded to the model; only inputs a guardrail redacted are rewritten.
         The scan finishes before the model is called, whatever the tenant's
-        execution mode. The guardrails are the policy's embedding_guardrails;
+        execution mode. The guardrails are the policy's non_generative_guardrails;
         unset, the enabled input guardrails that look for PII; empty, none. A
         blocked input fails the whole request, and the error message names the
         blocked inputs by index. Input given as token ids cannot be scanned, so
         it returns 400 unless no guardrail would run. The body may be up to
-        GATEWAY_EMBEDDING_MAX_BODY_BYTES. Rust gateway only.
+        GATEWAY_NON_GENERATIVE_MAX_BODY_BYTES. Rust gateway only.
       operationId: createEmbeddings
       parameters:
         - name: x-vanllm-conversation-id

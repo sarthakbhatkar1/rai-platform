@@ -14,9 +14,10 @@ gateways offer without sending their traffic through someone else's service.
 
 ## What it does
 
-- **OpenAI compatible.** `/v1/chat/completions`, streaming included, and
-  `/v1/embeddings`, so the OpenAI SDKs and the tools built on them work
-  unchanged. Errors are OpenAI shaped, so SDKs raise their usual exceptions.
+- **OpenAI compatible.** `/v1/chat/completions` and `/v1/completions`, streaming
+  included, `/v1/embeddings`, `/v1/moderations`, and `/v1/models`, so the OpenAI
+  SDKs and the tools built on them work unchanged. Errors are OpenAI shaped, so
+  SDKs raise their usual exceptions. Plus `/v1/rerank`, in Cohere's format.
 - **Guardrails on the way in and out.** PII detection and redaction
   (Presidio), prompt injection detection (ProtectAI DeBERTa), hate and abuse
   detection (IBM Granite HAP), and topic restriction (MiniLM), all running on
@@ -134,8 +135,8 @@ curl -X PUT http://localhost:8003/v1/tenants/tenant-demo \
   -d '{"budget_usd": "500", "budget_period": "month"}'
 ```
 
-**Embeddings** go through the same keys, limits, usage, and budgets as chat,
-and PII is redacted before the text reaches the provider:
+**Embeddings, moderations, and rerank** go through the same keys, limits, usage,
+and budgets as chat, and PII is redacted before the text reaches the provider:
 
 ```python
 from openai import OpenAI
@@ -144,23 +145,42 @@ client = OpenAI(base_url="http://localhost:8000/v1", api_key="van_...")
 vectors = client.embeddings.create(
     model="text-embedding-3-small", input=["first chunk", "second chunk"]
 )
+flagged = client.moderations.create(input="some text").results[0].flagged
 ```
 
-By default only the PII guardrail runs: embedded text is stored, not followed
-as instructions, so prompt injection scanning would slow ingestion and flag
-documents for little gain. To choose, set `embedding_guardrails` in the policy:
-a list of guardrails to run instead, or `[]` to scan nothing, for example for a
-tenant that only ingests trusted documents. Redacting changes the vector that
-gets stored; to refuse text holding PII instead, give the PII guardrail
+```bash
+curl http://localhost:8000/v1/rerank -H "Authorization: Bearer van_..." \
+  -H "Content-Type: application/json" \
+  -d '{"model": "rerank-v3.5", "query": "capital of France",
+       "documents": ["A dog", "Paris is the capital of France"]}'
+```
+
+By default only the PII guardrail runs on these routes: their text is stored or
+scored, not followed as instructions, so prompt injection scanning would slow
+ingestion and flag documents for little gain, and moderating an attack should
+not be blocked for being one. To choose, set `non_generative_guardrails` in the
+policy: a list of guardrails to run instead, or `[]` to scan nothing, for example
+for a tenant that only ingests trusted documents. Redacting changes the vector
+that gets stored; to refuse text holding PII instead, give the PII guardrail
 `"parameters": {"action": "block"}`.
 
 A batch may hold up to 2048 inputs. A blocked one fails the whole request, and
 the error names the blocked inputs by index, never their text. Input given as
-token ids cannot be scanned, so it is refused unless `embedding_guardrails` is
-`[]`. LangChain's `OpenAIEmbeddings` sends token ids by default; set
-`check_embedding_ctx_length=False`. A model needs a price before a key or tenant
-with a budget can use it; for an embedding model, set `output_usd_per_mtok` to
-`"0"`.
+token ids cannot be scanned, so it is refused unless `non_generative_guardrails`
+is `[]`. LangChain's `OpenAIEmbeddings` sends token ids by default; set
+`check_embedding_ctx_length=False`.
+
+A model needs a price before a key or tenant with a budget can use it; for these
+models, set `output_usd_per_mtok` to `"0"`. Usage is counted in tokens. Moderations
+report none, and rerank is billed in search units, so their tokens may be estimated
+from the text, and a rerank budget is an approximation.
+
+**Legacy completions** (`/v1/completions`) go through the same guardrails as chat,
+every prompt and the suffix on the way in, every choice on the way out, streaming
+included. Logprobs are removed from a reply whose text was redacted, and from any
+stream whose text is scanned, because they spell out the model's tokens.
+
+**The model list** (`/v1/models`) shows only what the key may use.
 
 ### Tenant policies
 
@@ -243,7 +263,7 @@ in [docs/adr](docs/adr).
 
 Not there yet, roughly in the order planned:
 
-- The rest of the OpenAI API: `/v1/models`, images, audio, the Responses API.
+- The rest of the OpenAI API: the Responses API, images, audio, files, batches.
 - Sending a model straight to an OpenAI compatible endpoint, without LiteLLM.
   LiteLLM stays for the many providers that are not.
 - Retries and fallbacks between models in the gateway (LiteLLM handles

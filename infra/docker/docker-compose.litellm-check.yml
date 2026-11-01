@@ -1,0 +1,26 @@
+# On top of docker-compose.smoke.yml: the gateway calls the real LiteLLM proxy,
+# master key and all, and LiteLLM calls the mock model as if it were a provider.
+# The smoke overlay alone skips LiteLLM, so it cannot catch a gateway that LiteLLM
+# would refuse, or a route LiteLLM does not serve.
+
+services:
+  litellm:
+    volumes:
+      - ./litellm-check.yaml:/app/config/litellm-check.yaml:ro
+    command: ["--config", "/app/config/litellm-check.yaml", "--port", "8002", "--host", "0.0.0.0"]
+    depends_on: !override
+      mock-llm:
+        condition: service_healthy
+
+  gateway:
+    environment:
+      GATEWAY_LITELLM_BASE_URL: http://litellm:8002
+    depends_on: !override
+      redis:
+        condition: service_healthy
+      management:
+        condition: service_healthy
+      guardrail:
+        condition: service_healthy
+      litellm:
+        condition: service_healthy

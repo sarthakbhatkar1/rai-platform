@@ -32,17 +32,29 @@ across events. The first window is small, 64 characters
 windows then double up to 256 (`GATEWAY_STREAM_WINDOW_CHARS`). A window that is blocked ends the
 stream, and the SDK raises `openai.APIError`. See `src/streaming.rs`.
 
-`POST /v1/embeddings` is OpenAI compatible too. The text is scanned before the
-model sees it, whatever the tenant's execution mode, and redacted where a
-guardrail says so. Only the PII guardrail runs unless the policy's
-`embedding_guardrails` says otherwise; `[]` scans nothing. Token ids cannot be
+`POST /v1/completions` is the legacy route: a prompt rather than messages, through
+the same pipeline as chat. Each choice's text is in `text` rather than
+`delta.content`, which is the only difference to the streaming code.
+
+`POST /v1/embeddings`, `POST /v1/moderations`, and `POST /v1/rerank` (Cohere's
+format) have models that generate no text, and share `src/non_generative.rs`. The
+text is scanned before the model sees it, whatever the tenant's execution mode, and
+redacted where a guardrail says so. Only the PII guardrail runs unless the policy's
+`non_generative_guardrails` says otherwise; `[]` scans nothing. Token ids cannot be
 scanned, so they are refused unless nothing would scan them. A batch is scanned
-in calls of a few texts each, `GATEWAY_EMBEDDING_SCAN_CONCURRENCY` (default 4)
+in calls of a few texts each, `GATEWAY_NON_GENERATIVE_SCAN_CONCURRENCY` (default 4)
 at a time, because in one large call the last texts would wait in the guardrail's
-queue until the scanner timeout. The route takes bodies up to
-`GATEWAY_EMBEDDING_MAX_BODY_BYTES` (default 32 MiB; other routes take 2 MiB) and
-has its own circuit breaker, so an embedding provider's outage does not stop
-chat. See `src/embeddings.rs`.
+queue until the scanner timeout. These routes take bodies up to
+`GATEWAY_NON_GENERATIVE_MAX_BODY_BYTES` (default 32 MiB; other routes take 2 MiB),
+and each has its own circuit breaker, so one provider's outage does not stop the
+others.
+
+`GET /v1/models` lists what the model server offers, limited to what the key may
+use.
+
+The gateway authenticates to LiteLLM with `GATEWAY_LITELLM_API_KEY`, which must
+equal `LITELLM_MASTER_KEY`; LiteLLM refuses every call without it. CI's
+`rust-through-litellm` smoke run covers that path, which the mock model cannot.
 
 API keys can be scoped to some models and given their own rate limits, within
 their tenant's:
@@ -85,7 +97,7 @@ Events go to management in batches (`GATEWAY_USAGE_FLUSH_INTERVAL_SECONDS`,
 | Path | What it does |
 |---|---|
 | `src/api.rs` | Routes, API key authentication, health probes |
-| `src/embeddings.rs` | The embeddings route: input forms, batched scanning, the model call |
+| `src/non_generative.rs` | Embeddings, moderations, and rerank: input forms, batched scanning, the model call |
 | `src/orchestrator.rs` | Guardrail gate, model call, the three execution modes, response assembly |
 | `src/streaming.rs` | Streamed replies, released in scanned windows |
 | `src/usage.rs` | Usage metering and delivery to management |

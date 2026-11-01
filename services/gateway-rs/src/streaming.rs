@@ -15,7 +15,11 @@
 //! Text already released cannot be recalled: a block found late in a reply
 //! stops the stream part way. Everything else in the events (roles, tool
 //! calls, finish reasons) is passed on in order. Tool call arguments are not
-//! scanned yet (ADR 005).
+//! scanned yet (ADR 005). Logprobs are dropped when text is being scanned:
+//! they spell out the model's tokens, ahead of the scan.
+//!
+//! Legacy completions stream the same way, with each choice's text in `text`
+//! rather than `delta.content`.
 //!
 //! The model is always asked for its usage at the end of the stream, and the
 //! stream's usage is recorded when it ends (estimated from the text if the
@@ -32,6 +36,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use crate::clients::guardrail::Verdict;
+use crate::clients::llm::Generation;
 use crate::orchestrator::{
     Dependencies, GuardrailGate, Outcome, StreamSettings, TurnRequest, UpstreamStream,
     record_verdict,
@@ -203,7 +208,12 @@ fn text_chars(chunk: &Map<String, Value>) -> usize {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|c| c.get("delta")?.get("content")?.as_str())
+        .filter_map(|c| {
+            c.get("delta")
+                .and_then(|delta| delta.get("content"))
+                .or_else(|| c.get("text"))?
+                .as_str()
+        })
         .map(|text| text.chars().count())
         .sum()
 }
@@ -233,6 +243,7 @@ pub(crate) fn relay(
         let settings = deps.stream;
         let relay = Relay {
             wants_usage: request.wants_stream_usage(),
+            generation: request.generation(),
             deps,
             request,
             policy,
@@ -347,6 +358,8 @@ struct ChoiceText {
 
 struct Relay {
     wants_usage: bool,
+    /// Where each choice's text is in the events.
+    generation: Generation,
     /// The usage the model reported, if it did.
     usage: Option<Usage>,
     /// Characters of text the model sent, for an estimate without usage.
@@ -447,8 +460,14 @@ impl Relay {
                 continue;
             };
             let index = choice.get("index").and_then(Value::as_u64).unwrap_or(0);
-            let delta = choice.get_mut("delta").and_then(Value::as_object_mut);
-            let text = delta.and_then(|d| d.remove("content"));
+            choice.remove("logprobs");
+            let text = match self.generation {
+                Generation::Chat => choice
+                    .get_mut("delta")
+                    .and_then(Value::as_object_mut)
+                    .and_then(|d| d.remove("content")),
+                Generation::Text => choice.remove("text"),
+            };
             if let Some(Value::String(text)) = text {
                 self.completion_chars += text.chars().count();
                 self.choices
@@ -461,8 +480,7 @@ impl Relay {
             let rest = choice
                 .get("delta")
                 .and_then(Value::as_object)
-                .is_some_and(|d| !d.is_empty())
-                || choice.get("logprobs").is_some_and(|l| !l.is_null());
+                .is_some_and(|d| !d.is_empty());
             // A role or tool call goes out before the text it precedes; a
             // finish reason after the last of the text.
             if rest && !finished {
@@ -471,6 +489,9 @@ impl Relay {
             }
             self.release(index, finished).await?;
             if finished {
+                if self.generation == Generation::Text {
+                    choice.insert("text".into(), json!(""));
+                }
                 self.send_choice(&meta, Value::Object(choice)).await?;
             }
         }
@@ -578,7 +599,12 @@ impl Relay {
             return Ok(());
         }
         let meta = self.template.clone().unwrap_or_default();
-        let choice = json!({ "index": index, "delta": { "content": text }, "finish_reason": null });
+        let choice = match self.generation {
+            Generation::Chat => {
+                json!({ "index": index, "delta": { "content": text }, "finish_reason": null })
+            }
+            Generation::Text => json!({ "index": index, "text": text, "finish_reason": null }),
+        };
         self.send_choice(&meta, choice).await
     }
 

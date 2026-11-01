@@ -5,10 +5,11 @@
 //! orchestrator.
 //!
 //! Two APIs share the same pipeline. `/v1/chat` and `/v1/complete` are the
-//! VanLLM API, identical to the Python gateway's. `/v1/chat/completions` and
-//! `/v1/embeddings` are OpenAI compatible: standard bodies and errors, with the
-//! guardrail results in `x-vanllm-*` response headers, so OpenAI SDKs work by
-//! changing only their base URL.
+//! VanLLM API, identical to the Python gateway's. The routes in
+//! [`OPENAI_PATHS`], and `/v1/models`, are OpenAI compatible: standard bodies
+//! and errors, with the guardrail results in `x-vanllm-*` response headers, so
+//! OpenAI SDKs work by changing only their base URL. `/v1/rerank` takes Cohere's
+//! format, which has no OpenAI equivalent, with the same errors and headers.
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -16,7 +17,7 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -32,11 +33,14 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::clients::guardrail::Verdict;
-use crate::clients::llm::{Message, Passthrough, message_text};
+use crate::clients::llm::{Endpoint, Message, ModelInput, Passthrough, PromptForm, message_text};
 use crate::clients::management::{KeyScope, ManagementClient, VerifiedKey};
-use crate::embeddings::{self, EmbeddingReply, EmbeddingRequest, EmbeddingResult};
 use crate::error::{GatewayError, error_response, openai_error_response};
 use crate::metrics::{self, AUTH_FAILURES, RATE_LIMITED};
+use crate::non_generative::{
+    self, NonGenerativeReply, NonGenerativeRequest, NonGenerativeResult, check_input_count,
+    is_token_ids,
+};
 use crate::orchestrator::{self, ChatResponse, Dependencies, StreamTurn, TurnRequest, VanllmMeta};
 use crate::policy::TenantPolicy;
 use crate::policy_cache::PolicyCache;
@@ -46,7 +50,7 @@ use crate::rate_limiter::{RateLimiter, Subject, estimated_tokens};
 pub struct AppState {
     pub api_key_header: String,
     pub api_key_pepper: String,
-    pub embedding_max_body_bytes: usize,
+    pub non_generative_max_body_bytes: usize,
     pub management: ManagementClient,
     pub policy_cache: Arc<PolicyCache>,
     pub rate_limiter: RateLimiter,
@@ -61,10 +65,17 @@ const PUBLIC_PATHS: &[&str] = &["/health/live", "/health/ready", "/metrics"];
 /// the tenant is found from the key alone.
 const TENANT_HEADER: &str = "x-vanllm-tenant";
 
-/// The OpenAI compatible routes. Their errors, including authentication
-/// errors, are OpenAI shaped.
-const OPENAI_CHAT_PATH: &str = "/v1/chat/completions";
-const OPENAI_EMBEDDINGS_PATH: &str = "/v1/embeddings";
+/// The routes whose errors, including authentication errors, are OpenAI shaped.
+const OPENAI_PATHS: &[&str] = &[
+    "/v1/chat/completions",
+    "/v1/completions",
+    "/v1/embeddings",
+    "/v1/moderations",
+    "/v1/rerank",
+    "/v1/models",
+];
+/// Under this, a model's own route, which is OpenAI shaped too.
+const OPENAI_MODEL_PREFIX: &str = "/v1/models/";
 
 /// Optional header tying an OpenAI request to a conversation in the audit log.
 const CONVERSATION_HEADER: &str = "x-vanllm-conversation-id";
@@ -74,17 +85,20 @@ const CONVERSATION_HEADER: &str = "x-vanllm-conversation-id";
 struct AuthenticatedKey(VerifiedKey);
 
 pub fn router(state: Arc<AppState>) -> Router {
-    // Ingestion batches are far larger than chat requests, so this route has
-    // its own limit in place of the default 2 MB.
-    let embeddings_limit = DefaultBodyLimit::max(state.embedding_max_body_bytes);
+    // Ingestion batches are far larger than chat requests, so these routes have
+    // their own limit in place of the default 2 MB.
+    let limit = DefaultBodyLimit::max(state.non_generative_max_body_bytes);
     Router::new()
         .route("/v1/chat", post(chat))
         .route("/v1/complete", post(complete))
-        .route(OPENAI_CHAT_PATH, post(chat_completions))
-        .route(
-            OPENAI_EMBEDDINGS_PATH,
-            post(create_embeddings).layer(embeddings_limit),
-        )
+        .route("/v1/chat/completions", post(chat_completions))
+        .route("/v1/completions", post(text_completions))
+        .route("/v1/embeddings", post(embeddings).layer(limit))
+        .route("/v1/moderations", post(moderations).layer(limit))
+        .route("/v1/rerank", post(rerank).layer(limit))
+        .route("/v1/models", get(list_models))
+        // Model names may hold slashes, such as openai/gpt-4o.
+        .route("/v1/models/{*id}", get(retrieve_model))
         .route("/health/live", get(health_live))
         .route("/health/ready", get(health_ready))
         .route("/metrics", get(metrics_text))
@@ -130,7 +144,7 @@ async fn authenticate(
     if PUBLIC_PATHS.contains(&path) {
         return next.run(request).await;
     }
-    let render = if path == OPENAI_CHAT_PATH || path == OPENAI_EMBEDDINGS_PATH {
+    let render = if OPENAI_PATHS.contains(&path) || path.starts_with(OPENAI_MODEL_PREFIX) {
         openai_error_response
     } else {
         error_response
@@ -289,7 +303,11 @@ async fn chat_completions(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    match openai_turn(&state, key.0, &headers, &body).await {
+    openai_reply(openai_turn(&state, key.0, &headers, &body).await)
+}
+
+fn openai_reply(reply: Result<OpenAiReply, GatewayError>) -> Response {
+    match reply {
         Ok(OpenAiReply::Complete(response)) => openai_response(response),
         Ok(OpenAiReply::Stream(StreamTurn::Blocked(response))) => openai_response(response),
         Ok(OpenAiReply::Stream(StreamTurn::Streaming { meta, events })) => {
@@ -299,11 +317,40 @@ async fn chat_completions(
     }
 }
 
-/// OpenAI compatible embeddings: the text is scanned, then sent to the model.
-async fn create_embeddings(
+/// The routes whose model generates no text: the text is scanned, then sent
+/// to the model. See [`crate::non_generative`].
+async fn embeddings(
     State(state): State<Arc<AppState>>,
     Extension(key): Extension<AuthenticatedKey>,
     headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    non_generative_route(Endpoint::Embeddings, &state, key.0, &headers, body).await
+}
+
+async fn moderations(
+    State(state): State<Arc<AppState>>,
+    Extension(key): Extension<AuthenticatedKey>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    non_generative_route(Endpoint::Moderations, &state, key.0, &headers, body).await
+}
+
+async fn rerank(
+    State(state): State<Arc<AppState>>,
+    Extension(key): Extension<AuthenticatedKey>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    non_generative_route(Endpoint::Rerank, &state, key.0, &headers, body).await
+}
+
+async fn non_generative_route(
+    endpoint: Endpoint,
+    state: &AppState,
+    key: VerifiedKey,
+    headers: &HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let body = match body {
@@ -312,26 +359,27 @@ async fn create_embeddings(
             return openai_error_response(
                 rejection.status(),
                 "request_too_large",
-                "The request could not be read: it may be over the size limit for embeddings.",
+                "The request could not be read: it may be over the size limit for this route.",
             );
         }
     };
-    match embedding_turn(&state, key.0, &headers, &body).await {
-        Ok(reply) => embedding_response(reply),
+    match non_generative_turn(endpoint, state, key, headers, &body).await {
+        Ok(reply) => non_generative_response(reply),
         Err(error) => error.into_openai_response(),
     }
 }
 
-async fn embedding_turn(
+async fn non_generative_turn(
+    endpoint: Endpoint,
     state: &AppState,
     key: VerifiedKey,
     headers: &HeaderMap,
     body: &Bytes,
-) -> Result<EmbeddingReply, GatewayError> {
+) -> Result<NonGenerativeReply, GatewayError> {
     let Value::Object(params) = parse::<Value>(body)? else {
         return Err(invalid("the request body must be a JSON object"));
     };
-    let (request, texts) = EmbeddingRequest::parse(params)?;
+    let (request, texts) = NonGenerativeRequest::parse(endpoint, params)?;
     let policy = state.policy_cache.get(&key.tenant_id).await?;
     // Before the limits are charged, so a refused request uses up none.
     request.check_scannable(&policy)?;
@@ -352,20 +400,190 @@ async fn embedding_turn(
     };
     let tokens = request.estimated_tokens;
     let policy = admit_turn(state, &mut turn, &key.scope, tokens).await?;
-    embeddings::execute(&state.deps, turn, request, &policy).await
+    non_generative::execute(&state.deps, turn, request, &policy).await
 }
 
-fn embedding_response(reply: EmbeddingReply) -> Response {
+fn non_generative_response(reply: NonGenerativeReply) -> Response {
     let mut http = match &reply.result {
-        EmbeddingResult::Embedded(embeddings) => (StatusCode::OK, Json(embeddings)).into_response(),
-        EmbeddingResult::Blocked { inputs } => openai_error_response(
-            StatusCode::BAD_REQUEST,
-            "content_policy_violation",
-            &embeddings::blocked_message(inputs),
-        ),
+        NonGenerativeResult::Answered(answer) => (StatusCode::OK, Json(answer)).into_response(),
+        NonGenerativeResult::Blocked { message } => {
+            openai_error_response(StatusCode::BAD_REQUEST, "content_policy_violation", message)
+        }
     };
     set_vanllm_headers(&mut http, &reply.meta);
     http
+}
+
+/// The models this key may use: those the model server offers, less any
+/// outside the key's allowlist, and any its budget could not count.
+async fn visible_models(state: &AppState, scope: &KeyScope) -> Result<Vec<Value>, GatewayError> {
+    let listing = state.deps.llm.models().await?;
+    let Some(models) = listing.get("data").and_then(Value::as_array) else {
+        return Err(GatewayError::upstream(
+            "litellm",
+            "the model server's list of models has no data",
+        ));
+    };
+    Ok(models
+        .iter()
+        .filter(|model| {
+            model
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| scope.allows_model(id) && scope.can_price(id))
+        })
+        .cloned()
+        .collect())
+}
+
+/// OpenAI compatible model list, limited to what the key may use.
+async fn list_models(
+    State(state): State<Arc<AppState>>,
+    Extension(key): Extension<AuthenticatedKey>,
+) -> Response {
+    match visible_models(&state, &key.0.scope).await {
+        Ok(models) => Json(json!({ "object": "list", "data": models })).into_response(),
+        Err(error) => error.into_openai_response(),
+    }
+}
+
+/// One model. A model the key may not use looks the same as one that does not
+/// exist, so a key cannot learn what its tenant's other keys may use.
+async fn retrieve_model(
+    State(state): State<Arc<AppState>>,
+    Extension(key): Extension<AuthenticatedKey>,
+    Path(id): Path<String>,
+) -> Response {
+    let models = match visible_models(&state, &key.0.scope).await {
+        Ok(models) => models,
+        Err(error) => return error.into_openai_response(),
+    };
+    let found = models
+        .into_iter()
+        .find(|model| model.get("id").and_then(Value::as_str) == Some(id.as_str()));
+    match found {
+        Some(model) => Json(model).into_response(),
+        None => openai_error_response(
+            StatusCode::NOT_FOUND,
+            "model_not_found",
+            &format!("The model {id} does not exist, or this API key may not use it."),
+        ),
+    }
+}
+
+/// OpenAI compatible legacy completions: a prompt rather than messages, through
+/// the same guardrails as chat, on the way in and the way out.
+async fn text_completions(
+    State(state): State<Arc<AppState>>,
+    Extension(key): Extension<AuthenticatedKey>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    openai_reply(text_completion_turn(&state, key.0, &headers, &body).await)
+}
+
+/// A legacy completions prompt and suffix as scanned: the form of the prompt,
+/// its texts with the suffix last, and how many token ids it holds.
+fn parse_prompt(
+    prompt: Value,
+    suffix: Option<Value>,
+) -> Result<(ModelInput, Vec<Message>, u64), GatewayError> {
+    const EXPECTED: &str = "prompt must be a string, a list of strings, or token ids (a list of \
+                            integers, or a list of lists of integers), and must not be empty";
+    let user = |content: String| Message {
+        role: "user".into(),
+        content,
+    };
+    let (form, mut texts, token_count) = match prompt {
+        Value::String(text) => (PromptForm::One, vec![user(text)], 0),
+        Value::Array(items) if is_token_ids(&items) => {
+            let count = items.len() as u64;
+            (PromptForm::Tokens(Value::Array(items)), Vec::new(), count)
+        }
+        Value::Array(items) if !items.is_empty() => {
+            check_input_count(items.len())?;
+            let token_lists = items
+                .iter()
+                .map(|item| {
+                    item.as_array()
+                        .filter(|ids| is_token_ids(ids))
+                        .map(Vec::len)
+                })
+                .collect::<Option<Vec<_>>>();
+            if let Some(lengths) = token_lists {
+                let count = lengths.iter().sum::<usize>() as u64;
+                (PromptForm::Tokens(Value::Array(items)), Vec::new(), count)
+            } else {
+                let texts = items
+                    .into_iter()
+                    .map(|item| match item {
+                        Value::String(text) => Ok(user(text)),
+                        _ => Err(invalid(EXPECTED)),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                (PromptForm::Many, texts, 0)
+            }
+        }
+        _ => return Err(invalid(EXPECTED)),
+    };
+    // The model reads the suffix too, so it is scanned like the prompt.
+    let has_suffix = match suffix {
+        None | Some(Value::Null) => false,
+        Some(Value::String(content)) => {
+            texts.push(Message {
+                role: "suffix".into(),
+                content,
+            });
+            true
+        }
+        Some(_) => return Err(invalid("suffix must be a string")),
+    };
+    Ok((ModelInput::Prompt { form, has_suffix }, texts, token_count))
+}
+
+async fn text_completion_turn(
+    state: &AppState,
+    key: VerifiedKey,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Result<OpenAiReply, GatewayError> {
+    let Value::Object(mut params) = parse::<Value>(body)? else {
+        return Err(invalid("the request body must be a JSON object"));
+    };
+    let model = match params.remove("model") {
+        Some(Value::String(model)) if !model.is_empty() => model,
+        _ => return Err(invalid("model is required")),
+    };
+    let prompt = params.remove("prompt").unwrap_or(Value::Null);
+    let suffix = params.remove("suffix");
+    let (input, messages, token_count) = parse_prompt(prompt, suffix)?;
+    let is_tokens = matches!(
+        input,
+        ModelInput::Prompt {
+            form: PromptForm::Tokens(_),
+            ..
+        }
+    );
+    // Before the limits are charged, so a refused request uses up none.
+    let policy = state.policy_cache.get(&key.tenant_id).await?;
+    if is_tokens && policy.scans_input() {
+        return Err(invalid(
+            "a prompt given as token ids cannot be scanned by guardrails, so this tenant's \
+             policy requires text. Send strings instead.",
+        ));
+    }
+    let tokens = token_count + estimated_tokens(messages.iter().map(|m| m.content.as_str()));
+    let mut turn = TurnRequest {
+        tenant_id: key.tenant_id,
+        conversation_id: conversation_id(headers)?,
+        turn_id: Uuid::new_v4(),
+        key_id: key.scope.key_id,
+        messages,
+        model,
+        passthrough: Some(Passthrough { params, input }),
+    };
+    let policy = admit_turn(state, &mut turn, &key.scope, tokens).await?;
+    run_openai_turn(state, turn, policy).await
 }
 
 fn invalid(message: &str) -> GatewayError {
@@ -422,10 +640,21 @@ async fn openai_turn(
         key_id: key.scope.key_id,
         messages: scanned,
         model,
-        passthrough: Some(Passthrough { params, messages }),
+        passthrough: Some(Passthrough {
+            params,
+            input: ModelInput::Messages(messages),
+        }),
     };
     let mut turn = turn;
     let policy = prepare_turn(state, &mut turn, &key.scope).await?;
+    run_openai_turn(state, turn, policy).await
+}
+
+async fn run_openai_turn(
+    state: &AppState,
+    turn: TurnRequest,
+    policy: Arc<TenantPolicy>,
+) -> Result<OpenAiReply, GatewayError> {
     if turn.streams() {
         let streamed = orchestrator::execute_stream(&state.deps, turn, policy).await?;
         Ok(OpenAiReply::Stream(streamed))

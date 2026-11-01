@@ -1,0 +1,38 @@
+# LiteLLM config for docker-compose.litellm-check.yml: the real proxy, with its
+# master key, and the mock model standing in for every provider. No provider key
+# is needed, and what is tested is the gateway's route through LiteLLM.
+model_list:
+  - model_name: mock-model
+    litellm_params:
+      model: openai/mock-model
+      api_base: http://mock-llm:8002/v1
+      api_key: not-a-real-key
+  - model_name: mock-embedding
+    litellm_params:
+      model: openai/mock-embedding
+      api_base: http://mock-llm:8002/v1
+      api_key: not-a-real-key
+  - model_name: omni-moderation-latest
+    litellm_params:
+      model: openai/omni-moderation-latest
+      api_base: http://mock-llm:8002/v1
+      api_key: not-a-real-key
+  - model_name: mock-rerank
+    litellm_params:
+      model: cohere/rerank-english-v3.0
+      api_base: http://mock-llm:8002
+      api_key: not-a-real-key
+  # The smoke test invents model names for its usage checks.
+  - model_name: "smoke-*"
+    litellm_params:
+      model: openai/mock-model
+      api_base: http://mock-llm:8002/v1
+      api_key: not-a-real-key
+
+litellm_settings:
+  num_retries: 0
+  request_timeout: 30
+  drop_params: true
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY

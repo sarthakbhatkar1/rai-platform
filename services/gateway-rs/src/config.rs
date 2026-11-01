@@ -50,8 +50,8 @@ pub struct Settings {
     pub stream_context_chars: usize,
 
     /// How often queued usage events are sent to management.
-    pub embedding_max_body_bytes: usize,
-    pub embedding_scan_concurrency: usize,
+    pub non_generative_max_body_bytes: usize,
+    pub non_generative_scan_concurrency: usize,
 
     pub usage_flush_interval: Duration,
     /// How many usage events may wait to be sent; more are dropped.
@@ -121,13 +121,13 @@ impl Settings {
             )?,
             stream_context_chars: env.parse("STREAM_CONTEXT_CHARS", 128, "integer")?,
 
-            embedding_max_body_bytes: env.parse(
-                "EMBEDDING_MAX_BODY_BYTES",
+            non_generative_max_body_bytes: env.parse(
+                "NON_GENERATIVE_MAX_BODY_BYTES",
                 32 * 1024 * 1024,
                 "positive integer",
             )?,
-            embedding_scan_concurrency: env.parse(
-                "EMBEDDING_SCAN_CONCURRENCY",
+            non_generative_scan_concurrency: env.parse(
+                "NON_GENERATIVE_SCAN_CONCURRENCY",
                 4,
                 "positive integer",
             )?,
@@ -149,12 +149,12 @@ impl Settings {
             ),
             ("GATEWAY_USAGE_QUEUE_SIZE", settings.usage_queue_size),
             (
-                "GATEWAY_EMBEDDING_MAX_BODY_BYTES",
-                settings.embedding_max_body_bytes,
+                "GATEWAY_NON_GENERATIVE_MAX_BODY_BYTES",
+                settings.non_generative_max_body_bytes,
             ),
             (
-                "GATEWAY_EMBEDDING_SCAN_CONCURRENCY",
-                settings.embedding_scan_concurrency,
+                "GATEWAY_NON_GENERATIVE_SCAN_CONCURRENCY",
+                settings.non_generative_scan_concurrency,
             ),
         ] {
             if value == 0 {

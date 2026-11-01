@@ -17,7 +17,7 @@ def _client_seeing(api_key: str, seen: list[httpx.Request]) -> LiteLLMClient:
         return httpx.Response(200, json={"choices": []})
 
     client = LiteLLMClient("http://litellm.test", api_key=api_key, timeout_seconds=1.0)
-    client._client._transport = httpx.MockTransport(answer)  # noqa: SLF001
+    client._client._transport = httpx.MockTransport(answer)
     return client
 
 

@@ -103,7 +103,11 @@ const ROUTES: &[&str] = &[
     "/v1/chat",
     "/v1/complete",
     "/v1/chat/completions",
+    "/v1/completions",
     "/v1/embeddings",
+    "/v1/moderations",
+    "/v1/rerank",
+    "/v1/models",
     "/health/live",
     "/health/ready",
     "/metrics",
@@ -114,6 +118,10 @@ const ROUTES: &[&str] = &[
 const UNMATCHED: &str = "unmatched";
 
 fn route_label(path: &str) -> &'static str {
+    // One label for every model, however many there are.
+    if path.starts_with("/v1/models/") {
+        return "/v1/models/{id}";
+    }
     ROUTES
         .iter()
         .find(|r| **r == path)
@@ -157,5 +165,7 @@ mod tests {
     fn unknown_paths_share_one_label() {
         assert_eq!(route_label("/v1/chat"), "/v1/chat");
         assert_eq!(route_label("/wp-admin/x"), UNMATCHED);
+        assert_eq!(route_label("/v1/models"), "/v1/models");
+        assert_eq!(route_label("/v1/models/openai/gpt-4o"), "/v1/models/{id}");
     }
 }

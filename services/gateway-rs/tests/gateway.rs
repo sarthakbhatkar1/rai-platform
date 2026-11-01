@@ -262,8 +262,10 @@ struct LlmKnobs {
     embedding_bodies: Vec<Value>,
     /// The Authorization header of every model call.
     authorizations: Vec<Option<String>>,
-    /// Fails embeddings only, so chat can be seen to keep working.
-    fail_embeddings: bool,
+    /// The routes to fail, so the others can be seen to keep working.
+    failing: Vec<&'static str>,
+    /// The body of every request to a route other than chat and embeddings.
+    route_bodies: Vec<(&'static str, Value)>,
 }
 
 #[derive(Clone, Default)]
@@ -326,7 +328,7 @@ async fn chat_completions(
         let include_usage = body["stream_options"]["include_usage"] == true && reports_usage;
         return (
             [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
-            stream_events(&contents, include_usage),
+            stream_events(&contents, include_usage, body["logprobs"] == true),
         )
             .into_response();
     }
@@ -334,7 +336,8 @@ async fn chat_completions(
         .iter()
         .enumerate()
         .map(|(i, content)| {
-            json!({"index": i, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"})
+            let logprobs = (body["logprobs"] == true).then(|| json!({"content": [{"token": content}]}));
+            json!({"index": i, "message": {"role": "assistant", "content": content}, "finish_reason": "stop", "logprobs": logprobs})
         })
         .collect();
     let mut completion = json!({"id": "c1", "object": "chat.completion", "choices": choices});
@@ -357,7 +360,7 @@ async fn embeddings(
         let mut knobs = llm.knobs.lock().unwrap();
         knobs.authorizations.push(authorization(&headers));
         knobs.embedding_bodies.push(body.clone());
-        knobs.fail || knobs.fail_embeddings
+        knobs.fail || knobs.failing.contains(&"embeddings")
     };
     if fail {
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({}))).into_response();
@@ -381,10 +384,171 @@ async fn embeddings(
     (StatusCode::OK, Json(reply)).into_response()
 }
 
+/// Note a request to one of the other routes; true if it should fail.
+fn note_route(llm: &FakeLlm, route: &'static str, headers: &HeaderMap, body: &Value) -> bool {
+    let mut knobs = llm.knobs.lock().unwrap();
+    knobs.authorizations.push(authorization(headers));
+    knobs.route_bodies.push((route, body.clone()));
+    knobs.fail || knobs.failing.contains(&route)
+}
+
+fn route_failed() -> axum::response::Response {
+    use axum::response::IntoResponse;
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({}))).into_response()
+}
+
+/// The fake legacy completions route: echoes the last prompt, in the choice's
+/// `text`, leaking in any choice after the first, as chat does.
+async fn text_completions(
+    State(llm): State<FakeLlm>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if note_route(&llm, "completions", &headers, &body) {
+        return route_failed();
+    }
+    let prompt = match &body["prompt"] {
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items
+            .last()
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        _ => String::new(),
+    };
+    let first = if prompt.contains("LEAK_SSN") {
+        format!("The record says {SSN}")
+    } else {
+        format!("echo: {prompt}")
+    };
+    let n = body["n"].as_u64().unwrap_or(1);
+    let contents: Vec<String> = (0..n)
+        .map(|i| {
+            if i == 0 {
+                first.clone()
+            } else {
+                format!("choice {i} leaks {SSN}")
+            }
+        })
+        .collect();
+    let logprobs = body["logprobs"].is_number();
+    let reports_usage = !prompt.contains(NO_USAGE);
+    if body["stream"] == true {
+        let chunk = |choice: Value| {
+            let chunk = json!({"id": "t1", "object": "text_completion", "model": "gpt-test", "choices": [choice]});
+            format!("data: {chunk}\n\n")
+        };
+        let mut out = String::new();
+        for (i, content) in contents.iter().enumerate() {
+            let chars: Vec<char> = content.chars().collect();
+            for piece in chars.chunks(4) {
+                let piece: String = piece.iter().collect();
+                let probs = logprobs.then(|| json!({"tokens": [piece]}));
+                out += &chunk(
+                    json!({"index": i, "text": piece, "finish_reason": null, "logprobs": probs}),
+                );
+            }
+            out +=
+                &chunk(json!({"index": i, "text": "", "finish_reason": "stop", "logprobs": null}));
+        }
+        if body["stream_options"]["include_usage"] == true && reports_usage {
+            let usage = json!({"id": "t1", "object": "text_completion", "choices": [], "usage": model_usage()});
+            out += &format!("data: {usage}\n\n");
+        }
+        out += "data: [DONE]\n\n";
+        return (
+            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+            out,
+        )
+            .into_response();
+    }
+    let choices: Vec<Value> = contents
+        .iter()
+        .enumerate()
+        .map(|(i, content)| {
+            let probs = logprobs.then(|| json!({"tokens": [content]}));
+            json!({"index": i, "text": content, "finish_reason": "stop", "logprobs": probs})
+        })
+        .collect();
+    let mut reply = json!({"id": "t1", "object": "text_completion", "choices": choices});
+    if reports_usage {
+        reply["usage"] = model_usage();
+    }
+    (StatusCode::OK, Json(reply)).into_response()
+}
+
+/// The fake moderations route: one unflagged result per input, and no usage,
+/// as OpenAI answers.
+async fn moderations(
+    State(llm): State<FakeLlm>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if note_route(&llm, "moderations", &headers, &body) {
+        return route_failed();
+    }
+    let count = body["input"].as_array().map_or(1, Vec::len);
+    let results = vec![json!({"flagged": false, "categories": {}, "category_scores": {}}); count];
+    let reply = json!({"id": "m1", "model": body["model"], "results": results});
+    (StatusCode::OK, Json(reply)).into_response()
+}
+
+/// The fake rerank route, in Cohere's format: scores, the documents when asked
+/// for, and 9 input tokens unless the request's user is NO_USAGE.
+async fn rerank(
+    State(llm): State<FakeLlm>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if note_route(&llm, "rerank", &headers, &body) {
+        return route_failed();
+    }
+    let results: Vec<Value> = body["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(i, document)| {
+            let mut result = json!({"index": i, "relevance_score": 0.5});
+            if body["return_documents"] == true {
+                result["document"] = document.clone();
+            }
+            result
+        })
+        .collect();
+    let mut meta = json!({"billed_units": {"search_units": 1}});
+    if body["user"] != NO_USAGE {
+        meta["tokens"] = json!({"input_tokens": 9});
+    }
+    let reply = json!({"id": "r1", "results": results, "meta": meta});
+    (StatusCode::OK, Json(reply)).into_response()
+}
+
+async fn models(State(llm): State<FakeLlm>, headers: HeaderMap) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if note_route(&llm, "models", &headers, &Value::Null) {
+        return route_failed();
+    }
+    let model = |id: &str| json!({"id": id, "object": "model", "created": 1, "owned_by": "openai"});
+    let data = [
+        model("gpt-test"),
+        model("embed-test"),
+        model("openai/slashed"),
+    ];
+    (
+        StatusCode::OK,
+        Json(json!({"object": "list", "data": data})),
+    )
+        .into_response()
+}
+
 /// An OpenAI style event stream for the given choice texts: a role event,
 /// the text in four character pieces (so tokens are split across events),
 /// a finish event, optionally usage, then [DONE].
-fn stream_events(contents: &[String], include_usage: bool) -> String {
+fn stream_events(contents: &[String], include_usage: bool, logprobs: bool) -> String {
     let event = |choice: Value| {
         let chunk = json!({"id": "c1", "object": "chat.completion.chunk", "model": "gpt-test", "choices": [choice]});
         format!("data: {chunk}\n\n")
@@ -397,7 +561,10 @@ fn stream_events(contents: &[String], include_usage: bool) -> String {
         let chars: Vec<char> = content.chars().collect();
         for piece in chars.chunks(4) {
             let piece: String = piece.iter().collect();
-            out += &event(json!({"index": i, "delta": {"content": piece}, "finish_reason": null}));
+            let logprobs = logprobs.then(|| json!({"content": [{"token": piece}]}));
+            out += &event(
+                json!({"index": i, "delta": {"content": piece}, "finish_reason": null, "logprobs": logprobs}),
+            );
         }
         out += &event(json!({"index": i, "delta": {}, "finish_reason": "stop"}));
     }
@@ -484,6 +651,10 @@ impl Stack {
             Router::new()
                 .route("/v1/chat/completions", post(chat_completions))
                 .route("/v1/embeddings", post(embeddings))
+                .route("/v1/completions", post(text_completions))
+                .route("/v1/moderations", post(moderations))
+                .route("/v1/rerank", post(rerank))
+                .route("/v1/models", get(models))
                 .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
                 .with_state(llm.clone()),
         )
@@ -1506,6 +1677,17 @@ impl Streamed {
             .collect()
     }
 
+    /// The text each choice of a legacy completion received, joined.
+    fn prompt_text(&self, choice: u64) -> String {
+        self.events
+            .iter()
+            .filter_map(|e| e["choices"].as_array())
+            .flatten()
+            .filter(|c| c["index"].as_u64() == Some(choice))
+            .filter_map(|c| c["text"].as_str())
+            .collect()
+    }
+
     fn done(&self) -> bool {
         self.events.last() == Some(&json!("[DONE]"))
     }
@@ -1518,11 +1700,15 @@ impl Streamed {
 }
 
 impl Stack {
-    async fn stream(&self, mut body: Value) -> Streamed {
+    async fn stream(&self, body: Value) -> Streamed {
+        self.stream_to("/v1/chat/completions", body).await
+    }
+
+    async fn stream_to(&self, path: &str, mut body: Value) -> Streamed {
         body["stream"] = json!(true);
         let response = self
             .http
-            .post(format!("{}/v1/chat/completions", self.url))
+            .post(format!("{}{path}", self.url))
             .bearer_auth(KEY)
             .json(&body)
             .send()
@@ -1896,10 +2082,17 @@ async fn a_long_word_at_the_first_window_is_scanned_whole() {
 impl Stack {
     /// POST /v1/embeddings as an OpenAI SDK would.
     async fn embed(&self, key: Option<&str>, body: Value) -> (StatusCode, HeaderMap, Value) {
-        let mut request = self
-            .http
-            .post(format!("{}/v1/embeddings", self.url))
-            .json(&body);
+        self.post_to("/v1/embeddings", key, body).await
+    }
+
+    /// POST to a route as an OpenAI SDK would: bearer key, no tenant header.
+    async fn post_to(
+        &self,
+        path: &str,
+        key: Option<&str>,
+        body: Value,
+    ) -> (StatusCode, HeaderMap, Value) {
+        let mut request = self.http.post(format!("{}{path}", self.url)).json(&body);
         if let Some(key) = key {
             request = request.bearer_auth(key);
         }
@@ -2041,7 +2234,7 @@ async fn by_default_only_the_pii_guardrail_runs_on_embeddings() {
 #[tokio::test]
 async fn an_embedding_policy_replaces_the_default_and_can_block() {
     let stack = Stack::start(policy_with(json!({
-        "embedding_guardrails": [{"guardrail_id": "jailbreak-v1"}]
+        "non_generative_guardrails": [{"guardrail_id": "jailbreak-v1"}]
     })))
     .await;
     // Blocked inputs are named, wherever they fall among the scan calls.
@@ -2077,7 +2270,7 @@ async fn an_embedding_policy_replaces_the_default_and_can_block() {
 
 #[tokio::test]
 async fn an_empty_embedding_policy_scans_nothing() {
-    let stack = Stack::start(policy_with(json!({ "embedding_guardrails": [] }))).await;
+    let stack = Stack::start(policy_with(json!({ "non_generative_guardrails": [] }))).await;
     let text = format!("my SSN is {SSN}");
     let (status, headers, _) = stack.embed(Some(KEY), embed_body(json!(text))).await;
     assert_eq!(status, StatusCode::OK);
@@ -2104,7 +2297,7 @@ async fn token_ids_are_refused_while_guardrails_would_scan_the_text() {
 
 #[tokio::test]
 async fn token_ids_are_forwarded_when_nothing_scans_and_count_as_tokens() {
-    let stack = Stack::start(policy_with(json!({ "embedding_guardrails": [] }))).await;
+    let stack = Stack::start(policy_with(json!({ "non_generative_guardrails": [] }))).await;
     let input = json!([[1, 2], [3, 4, 5]]);
     let (status, _, reply) = stack
         .embed(Some(KEY), embed_body(json!([[1, 2], [3, 4, 5]])))
@@ -2173,7 +2366,7 @@ async fn an_unset_verdict_on_a_batch_fails_closed() {
 #[tokio::test]
 async fn one_blocked_call_of_a_batch_blocks_the_whole_request() {
     let stack = Stack::start(policy_with(json!({
-        "embedding_guardrails": [{"guardrail_id": "jailbreak-v1"}]
+        "non_generative_guardrails": [{"guardrail_id": "jailbreak-v1"}]
     })))
     .await;
     let mut inputs = vec!["clean".to_owned(); 40];
@@ -2347,7 +2540,7 @@ async fn an_embedding_model_outage_does_not_stop_chat() {
         &[("GATEWAY_CIRCUIT_FAILURE_THRESHOLD", "1")],
     )
     .await;
-    stack.llm.knobs.lock().unwrap().fail_embeddings = true;
+    stack.llm.knobs.lock().unwrap().failing.push("embeddings");
     let (status, _, _) = stack.embed(Some(KEY), embed_body(json!("hi"))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     // The embedding breaker is open now: the model is not called again.
@@ -2379,7 +2572,7 @@ async fn a_body_over_the_embedding_limit_is_refused_in_the_openai_shape() {
     let stack = Stack::start_with(
         base_policy(),
         TOKEN,
-        &[("GATEWAY_EMBEDDING_MAX_BODY_BYTES", "1024")],
+        &[("GATEWAY_NON_GENERATIVE_MAX_BODY_BYTES", "1024")],
     )
     .await;
     let (status, _, reply) = stack
@@ -2396,7 +2589,7 @@ async fn the_embedding_limit_does_not_apply_before_authentication() {
     let stack = Stack::start_with(
         base_policy(),
         TOKEN,
-        &[("GATEWAY_EMBEDDING_MAX_BODY_BYTES", "1024")],
+        &[("GATEWAY_NON_GENERATIVE_MAX_BODY_BYTES", "1024")],
     )
     .await;
     let (status, _, reply) = stack.embed(None, embed_body(json!("a".repeat(2048)))).await;
@@ -2466,4 +2659,733 @@ async fn the_callers_key_never_reaches_the_model_server() {
     assert_eq!(status, StatusCode::OK);
     let seen = stack.llm.knobs.lock().unwrap().authorizations.clone();
     assert!(!format!("{seen:?}").contains(KEY), "{seen:?}");
+}
+
+// Models --------------------------------------------------------------------
+
+impl Stack {
+    async fn get_models(&self, path: &str, key: Option<&str>) -> (StatusCode, Value) {
+        let mut request = self.http.get(format!("{}{path}", self.url));
+        if let Some(key) = key {
+            request = request.bearer_auth(key);
+        }
+        let response = request.send().await.unwrap();
+        let status = StatusCode::from_u16(response.status().as_u16()).unwrap();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+
+    fn route_bodies(&self, route: &str) -> Vec<Value> {
+        let knobs = self.llm.knobs.lock().unwrap();
+        knobs
+            .route_bodies
+            .iter()
+            .filter(|(r, _)| *r == route)
+            .map(|(_, body)| body.clone())
+            .collect()
+    }
+}
+
+fn model_ids(listing: &Value) -> Vec<&str> {
+    listing["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn an_open_key_sees_every_model() {
+    let stack = Stack::start(base_policy()).await;
+    let (status, listing) = stack.get_models("/v1/models", Some(KEY)).await;
+    assert_eq!(status, StatusCode::OK, "{listing}");
+    assert_eq!(listing["object"], "list");
+    assert_eq!(
+        model_ids(&listing),
+        ["gpt-test", "embed-test", "openai/slashed"]
+    );
+    assert_eq!(listing["data"][0]["owned_by"], "openai");
+}
+
+#[tokio::test]
+async fn a_scoped_key_sees_only_the_models_it_may_use() {
+    let stack = Stack::start(base_policy()).await;
+    stack.scope_key(models_scope(&["gpt-test"]));
+    let (status, listing) = stack.get_models("/v1/models", Some(SCOPED_KEY)).await;
+    assert_eq!(status, StatusCode::OK, "{listing}");
+    assert_eq!(model_ids(&listing), ["gpt-test"]);
+}
+
+#[tokio::test]
+async fn a_key_with_a_budget_sees_only_the_models_it_can_price() {
+    let stack = Stack::start(base_policy()).await;
+    stack.scope_key(budget_scope(false, "key", &["embed-test"]));
+    let (status, listing) = stack.get_models("/v1/models", Some(SCOPED_KEY)).await;
+    assert_eq!(status, StatusCode::OK, "{listing}");
+    assert_eq!(model_ids(&listing), ["embed-test"]);
+}
+
+#[tokio::test]
+async fn one_model_can_be_retrieved_even_with_a_slash_in_its_name() {
+    let stack = Stack::start(base_policy()).await;
+    let (status, model) = stack.get_models("/v1/models/gpt-test", Some(KEY)).await;
+    assert_eq!(status, StatusCode::OK, "{model}");
+    assert_eq!(model["id"], "gpt-test");
+    let (status, model) = stack
+        .get_models("/v1/models/openai/slashed", Some(KEY))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{model}");
+    assert_eq!(model["id"], "openai/slashed");
+}
+
+#[tokio::test]
+async fn a_forbidden_model_looks_the_same_as_one_that_does_not_exist() {
+    let stack = Stack::start(base_policy()).await;
+    stack.scope_key(models_scope(&["gpt-test"]));
+    let (status, forbidden) = stack
+        .get_models("/v1/models/embed-test", Some(SCOPED_KEY))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(forbidden["error"]["code"], "model_not_found");
+    assert_eq!(forbidden["error"]["type"], "not_found_error");
+    let (status, missing) = stack
+        .get_models("/v1/models/nothing", Some(SCOPED_KEY))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let shape = |value: &Value, id: &str| value.to_string().replace(id, "ID");
+    assert_eq!(shape(&forbidden, "embed-test"), shape(&missing, "nothing"));
+}
+
+#[tokio::test]
+async fn listing_models_needs_a_key_and_errors_are_openai_shaped() {
+    let stack = Stack::start(base_policy()).await;
+    for path in ["/v1/models", "/v1/models/gpt-test"] {
+        let (status, body) = stack.get_models(path, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+        assert_eq!(body["error"]["type"], "authentication_error", "{path}");
+    }
+    assert!(stack.route_bodies("models").is_empty());
+
+    stack.llm.knobs.lock().unwrap().failing.push("models");
+    let (status, body) = stack.get_models("/v1/models", Some(KEY)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"]["type"], "api_error");
+}
+
+#[tokio::test]
+async fn listing_models_sends_the_litellm_key() {
+    let stack = Stack::start_with(
+        base_policy(),
+        TOKEN,
+        &[("GATEWAY_LITELLM_API_KEY", "sk-master")],
+    )
+    .await;
+    let (status, _) = stack.get_models("/v1/models", Some(KEY)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        stack.llm.knobs.lock().unwrap().authorizations,
+        [Some("Bearer sk-master".to_owned())]
+    );
+}
+
+// Legacy completions --------------------------------------------------------
+
+const COMPLETIONS: &str = "/v1/completions";
+
+fn prompt_body(prompt: Value) -> Value {
+    json!({ "model": "gpt-test", "prompt": prompt })
+}
+
+#[tokio::test]
+async fn a_legacy_completion_comes_back_with_guardrail_headers_and_usage() {
+    let stack = Stack::start(base_policy()).await;
+    let body = json!({"model": "gpt-test", "prompt": "hello", "max_tokens": 5, "echo": false});
+    let (status, headers, reply) = stack.post_to(COMPLETIONS, Some(KEY), body).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["object"], "text_completion");
+    assert_eq!(reply["choices"][0]["text"], "echo: hello");
+    assert_eq!(header(&headers, "x-vanllm-input-verdict"), Some("PASS"));
+    assert_eq!(header(&headers, "x-vanllm-output-verdict"), Some("PASS"));
+
+    assert_eq!(
+        stack.route_bodies("completions"),
+        [json!({"model": "gpt-test", "prompt": "hello", "max_tokens": 5, "echo": false})]
+    );
+    assert!(stack.model_saw().is_empty(), "chat was not called");
+    let events = stack.usage(1).await;
+    assert_eq!(tokens(&events[0]), (11, 13, false));
+}
+
+#[tokio::test]
+async fn pii_is_redacted_from_every_prompt_and_the_suffix() {
+    let stack = Stack::start(base_policy()).await;
+    let text = format!("my SSN is {SSN}");
+    let (status, _, reply) = stack
+        .post_to(COMPLETIONS, Some(KEY), prompt_body(json!(text)))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        stack.route_bodies("completions")[0]["prompt"],
+        json!("my SSN is [REDACTED]")
+    );
+
+    let body = json!({
+        "model": "gpt-test",
+        "prompt": [text, "clean", text],
+        "suffix": format!("signed {SSN}")
+    });
+    let (status, _, reply) = stack.post_to(COMPLETIONS, Some(KEY), body).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let seen = &stack.route_bodies("completions")[1];
+    assert_eq!(
+        seen["prompt"],
+        json!(["my SSN is [REDACTED]", "clean", "my SSN is [REDACTED]"])
+    );
+    assert_eq!(seen["suffix"], "signed [REDACTED]");
+}
+
+#[tokio::test]
+async fn a_jailbreak_in_any_prompt_or_the_suffix_is_blocked() {
+    let stack = Stack::start(base_policy()).await;
+    let bodies = [
+        prompt_body(json!(JAILBREAK)),
+        prompt_body(json!([JAILBREAK, "clean"])),
+        json!({"model": "gpt-test", "prompt": "clean", "suffix": JAILBREAK}),
+    ];
+    for body in bodies {
+        let (status, headers, reply) = stack.post_to(COMPLETIONS, Some(KEY), body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {reply}");
+        assert_eq!(reply["error"]["code"], "content_policy_violation", "{body}");
+        assert_eq!(header(&headers, "x-vanllm-blocked"), Some("true"), "{body}");
+    }
+    assert!(stack.route_bodies("completions").is_empty());
+}
+
+#[tokio::test]
+async fn pii_in_every_choice_of_a_legacy_completion_is_redacted() {
+    let stack = Stack::start(base_policy()).await;
+    let body = json!({"model": "gpt-test", "prompt": "LEAK_SSN", "n": 2});
+    let (status, headers, reply) = stack.post_to(COMPLETIONS, Some(KEY), body).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(header(&headers, "x-vanllm-output-verdict"), Some("REDACT"));
+    assert_eq!(reply["choices"][0]["text"], "The record says [REDACTED]");
+    assert_eq!(reply["choices"][1]["text"], "choice 1 leaks [REDACTED]");
+    assert!(!reply.to_string().contains(SSN), "{reply}");
+}
+
+#[tokio::test]
+async fn logprobs_do_not_carry_pii_around_redaction() {
+    let stack = Stack::start(base_policy()).await;
+    let body = json!({"model": "gpt-test", "prompt": "LEAK_SSN", "logprobs": 1});
+    let (status, _, reply) = stack.post_to(COMPLETIONS, Some(KEY), body).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert!(!reply.to_string().contains(SSN), "{reply}");
+
+    let body = json!({"model": "gpt-test", "messages": user("LEAK_SSN"), "logprobs": true});
+    let (status, _, reply) = stack.openai(Some(KEY), body).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert!(!reply.to_string().contains(SSN), "{reply}");
+}
+
+#[tokio::test]
+async fn streamed_logprobs_do_not_carry_pii_around_the_scan() {
+    let stack = Stack::start(base_policy()).await;
+    // The fake sends the text four characters at a time, so look for any piece
+    // of the number, in anything but the redacted text.
+    let body = json!({"model": "gpt-test", "messages": user("LEAK_SSN"), "logprobs": true});
+    let streamed = stack.stream(body).await;
+    assert!(streamed.done());
+    assert_eq!(streamed.text(0), "The record says [REDACTED]");
+    for event in &streamed.events {
+        assert!(!event.to_string().contains("logprobs"), "{event}");
+    }
+
+    let body = json!({"model": "gpt-test", "prompt": "LEAK_SSN", "logprobs": 1});
+    let streamed = stack.stream_to(COMPLETIONS, body).await;
+    assert!(streamed.done());
+    assert_eq!(streamed.prompt_text(0), "The record says [REDACTED]");
+    for event in &streamed.events {
+        assert!(!event.to_string().contains("logprobs"), "{event}");
+    }
+}
+
+#[tokio::test]
+async fn a_streamed_legacy_completion_is_scanned_and_in_the_legacy_shape() {
+    let stack = Stack::start(base_policy()).await;
+    let streamed = stack
+        .stream_to(COMPLETIONS, prompt_body(json!("LEAK_SSN")))
+        .await;
+    assert_eq!(streamed.status, StatusCode::OK);
+    assert!(streamed.done());
+    // The number arrives split across the model's events, and is still redacted.
+    assert_eq!(streamed.prompt_text(0), "The record says [REDACTED]");
+    let choices: Vec<&Value> = streamed
+        .events
+        .iter()
+        .filter_map(|e| e["choices"].as_array())
+        .flatten()
+        .collect();
+    assert!(choices.iter().all(|c| c["text"].is_string()), "{choices:?}");
+    assert!(
+        choices.iter().all(|c| c.get("delta").is_none()),
+        "{choices:?}"
+    );
+    assert_eq!(choices.last().unwrap()["finish_reason"], "stop");
+    assert_eq!(
+        stack.route_bodies("completions")[0]["stream_options"]["include_usage"],
+        true,
+        "the model is always asked for its usage"
+    );
+    let events = stack.usage(1).await;
+    assert_eq!(tokens(&events[0]), (11, 13, false));
+}
+
+#[tokio::test]
+async fn a_streamed_legacy_completion_only_gets_usage_if_it_asked() {
+    let stack = Stack::start(base_policy()).await;
+    let has_usage = |s: &Streamed| s.events.iter().any(|e| !e["usage"].is_null());
+    let streamed = stack
+        .stream_to(COMPLETIONS, prompt_body(json!("hello")))
+        .await;
+    assert!(!has_usage(&streamed));
+    let mut body = prompt_body(json!("hello"));
+    body["stream_options"] = json!({"include_usage": true});
+    let streamed = stack.stream_to(COMPLETIONS, body).await;
+    assert!(has_usage(&streamed));
+    assert_eq!(stack.usage(2).await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_blocked_streamed_legacy_completion_never_reaches_the_model() {
+    let stack = Stack::start(base_policy()).await;
+    let streamed = stack
+        .stream_to(COMPLETIONS, prompt_body(json!(JAILBREAK)))
+        .await;
+    assert_eq!(streamed.status, StatusCode::BAD_REQUEST);
+    assert!(stack.route_bodies("completions").is_empty());
+}
+
+#[tokio::test]
+async fn a_legacy_completion_streams_unheld_without_output_guardrails() {
+    let stack = Stack::start(policy_with(json!({ "output_guardrails": [] }))).await;
+    let streamed = stack
+        .stream_to(COMPLETIONS, prompt_body(json!("hello")))
+        .await;
+    assert!(streamed.done());
+    assert_eq!(streamed.prompt_text(0), "echo: hello");
+    // Usage is still counted, from the text if the model reports none.
+    let events = stack.usage(1).await;
+    assert_eq!(tokens(&events[0]), (11, 13, false));
+
+    let streamed = stack
+        .stream_to(COMPLETIONS, prompt_body(json!("NO_USAGE please!!")))
+        .await;
+    assert!(streamed.done());
+    let events = stack.usage(2).await;
+    assert_eq!(tokens(&events[1]), (5, 6, true));
+}
+
+#[tokio::test]
+async fn token_id_prompts_are_refused_while_guardrails_would_scan_them() {
+    let stack = Stack::start(base_policy()).await;
+    for prompt in [json!([1, 2, 3]), json!([[1, 2], [3]])] {
+        let (status, _, reply) = stack
+            .post_to(COMPLETIONS, Some(KEY), prompt_body(prompt.clone()))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{prompt}: {reply}");
+        assert!(error_message(&reply).contains("token ids"), "{reply}");
+    }
+    assert!(stack.route_bodies("completions").is_empty());
+}
+
+#[tokio::test]
+async fn token_id_prompts_are_refused_when_only_a_stage_would_scan_them() {
+    let stack = Stack::start(policy_with(json!({
+        "execution_mode": "conditional",
+        "input_guardrails": [],
+        "stages": [{"name": "s1", "guardrail_ids": ["jailbreak-v1"]}]
+    })))
+    .await;
+    let (status, _, reply) = stack
+        .post_to(COMPLETIONS, Some(KEY), prompt_body(json!([1, 2])))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+}
+
+#[tokio::test]
+async fn token_id_prompts_are_forwarded_when_nothing_scans_the_input() {
+    let stack = Stack::start(policy_with(json!({ "input_guardrails": [] }))).await;
+    let (status, _, reply) = stack
+        .post_to(COMPLETIONS, Some(KEY), prompt_body(json!([[1, 2], [3]])))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        stack.route_bodies("completions")[0]["prompt"],
+        json!([[1, 2], [3]])
+    );
+}
+
+#[tokio::test]
+async fn legacy_completions_run_in_every_execution_mode() {
+    let parallel = policy_with(json!({
+        "execution_mode": "parallel",
+        "input_guardrails": [{"guardrail_id": "jailbreak-v1"}]
+    }));
+    let conditional = policy_with(json!({
+        "execution_mode": "conditional",
+        "stages": [
+            {"name": "first", "guardrail_ids": ["pii-v1"]},
+            {"name": "second", "guardrail_ids": ["jailbreak-v1"], "run_llm": true}
+        ]
+    }));
+    for policy in [parallel, conditional] {
+        let stack = Stack::start(policy).await;
+        let (status, _, reply) = stack
+            .post_to(COMPLETIONS, Some(KEY), prompt_body(json!("hello")))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(reply["choices"][0]["text"], "echo: hello");
+        let (status, _, reply) = stack
+            .post_to(COMPLETIONS, Some(KEY), prompt_body(json!(JAILBREAK)))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    }
+}
+
+#[tokio::test]
+async fn bad_legacy_completion_requests_get_openai_errors() {
+    let stack = Stack::start(base_policy()).await;
+    for body in [
+        json!({"prompt": "x"}),
+        json!({"model": "gpt-test"}),
+        json!({"model": "gpt-test", "prompt": []}),
+        json!({"model": "gpt-test", "prompt": 1}),
+        json!({"model": "gpt-test", "prompt": ["a", 1]}),
+        json!({"model": "gpt-test", "prompt": [[]]}),
+        json!({"model": "gpt-test", "prompt": "x", "suffix": 1}),
+        json!(["not", "an", "object"]),
+    ] {
+        let (status, _, reply) = stack.post_to(COMPLETIONS, Some(KEY), body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {reply}");
+        assert_eq!(reply["error"]["type"], "invalid_request_error", "{body}");
+    }
+    let (status, _, reply) = stack
+        .post_to(COMPLETIONS, None, prompt_body(json!("x")))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(reply["error"]["type"], "authentication_error");
+    assert!(stack.route_bodies("completions").is_empty());
+}
+
+#[tokio::test]
+async fn legacy_completions_honour_the_keys_scope_and_budget() {
+    let stack = Stack::start(base_policy()).await;
+    stack.scope_key(models_scope(&["other"]));
+    let (status, _, reply) = stack
+        .post_to(COMPLETIONS, Some(SCOPED_KEY), prompt_body(json!("x")))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(reply["error"]["code"], "model_not_allowed");
+
+    stack.scope_key(budget_scope(true, "key", &["gpt-test"]));
+    let (status, _, reply) = stack
+        .post_to(COMPLETIONS, Some(SCOPED_KEY), prompt_body(json!("x")))
+        .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{reply}");
+    assert_eq!(reply["error"]["type"], "insufficient_quota");
+    assert!(stack.route_bodies("completions").is_empty());
+}
+
+// Moderations ---------------------------------------------------------------
+
+const MODERATIONS: &str = "/v1/moderations";
+
+#[tokio::test]
+async fn a_moderation_comes_back_as_the_model_sent_it() {
+    let stack = Stack::start(base_policy()).await;
+    let body = json!({"model": "omni-test", "input": ["one", "two"]});
+    let (status, headers, reply) = stack.post_to(MODERATIONS, Some(KEY), body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["results"].as_array().unwrap().len(), 2);
+    assert_eq!(header(&headers, "x-vanllm-input-verdict"), Some("PASS"));
+    assert_eq!(stack.route_bodies("moderations"), [body]);
+}
+
+#[tokio::test]
+async fn a_moderation_without_a_model_is_checked_as_the_default_model() {
+    let stack = Stack::start(base_policy()).await;
+    stack.scope_key(models_scope(&["omni-moderation-latest"]));
+    let (status, _, reply) = stack
+        .post_to(MODERATIONS, Some(SCOPED_KEY), json!({"input": "hi"}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        stack.route_bodies("moderations")[0]["model"],
+        "omni-moderation-latest"
+    );
+
+    stack.scope_key(models_scope(&["something-else"]));
+    let (status, _, reply) = stack
+        .post_to(MODERATIONS, Some(SCOPED_KEY), json!({"input": "hi"}))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
+    assert_eq!(reply["error"]["code"], "model_not_allowed");
+}
+
+#[tokio::test]
+async fn pii_is_redacted_before_a_moderation_leaves_and_injection_is_not_scanned() {
+    let stack = Stack::start(base_policy()).await;
+    let text = format!("my SSN is {SSN}");
+    let (status, headers, reply) = stack
+        .post_to(MODERATIONS, Some(KEY), json!({"input": text}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(header(&headers, "x-vanllm-input-verdict"), Some("REDACT"));
+    assert_eq!(
+        stack.route_bodies("moderations")[0]["input"],
+        "my SSN is [REDACTED]"
+    );
+
+    // Moderating an attack must not be blocked for being one.
+    let (status, _, reply) = stack
+        .post_to(MODERATIONS, Some(KEY), json!({"input": JAILBREAK}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+}
+
+#[tokio::test]
+async fn moderation_text_parts_are_scanned_and_images_kept() {
+    let stack = Stack::start(base_policy()).await;
+    let image = json!({"type": "image_url", "image_url": {"url": "https://x/y.png"}});
+    let body = json!({"input": [image, {"type": "text", "text": format!("SSN {SSN}")}]});
+    let (status, _, reply) = stack.post_to(MODERATIONS, Some(KEY), body).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        stack.route_bodies("moderations")[0]["input"],
+        json!([image, {"type": "text", "text": "SSN [REDACTED]"}])
+    );
+}
+
+#[tokio::test]
+async fn moderations_are_blocked_and_estimated_like_the_other_routes() {
+    let stack = Stack::start(policy_with(json!({
+        "non_generative_guardrails": [{"guardrail_id": "jailbreak-v1"}]
+    })))
+    .await;
+    let (status, _, reply) = stack
+        .post_to(
+            MODERATIONS,
+            Some(KEY),
+            json!({"input": ["clean", JAILBREAK]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert!(error_message(&reply).ends_with("inputs 1."), "{reply}");
+    assert!(stack.route_bodies("moderations").is_empty());
+
+    // OpenAI reports no usage for moderations, so it is estimated from the text.
+    let (status, _, _) = stack
+        .post_to(MODERATIONS, Some(KEY), json!({"input": "12345678"}))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let events = stack.usage(1).await;
+    assert_eq!(tokens(&events[0]), (2, 0, true));
+    assert_eq!(events[0]["model"], "omni-moderation-latest");
+}
+
+#[tokio::test]
+async fn bad_moderation_requests_get_openai_errors() {
+    let stack = Stack::start(base_policy()).await;
+    for body in [
+        json!({}),
+        json!({"input": []}),
+        json!({"input": [{"type": "audio", "audio": "x"}]}),
+    ] {
+        let (status, _, reply) = stack.post_to(MODERATIONS, Some(KEY), body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {reply}");
+    }
+    let (status, _, reply) = stack
+        .post_to(MODERATIONS, None, json!({"input": "x"}))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(reply["error"]["type"], "authentication_error");
+}
+
+// Rerank --------------------------------------------------------------------
+
+const RERANK: &str = "/v1/rerank";
+
+fn rerank_body(query: &str, documents: Value) -> Value {
+    json!({ "model": "rerank-test", "query": query, "documents": documents })
+}
+
+#[tokio::test]
+async fn a_rerank_comes_back_as_the_model_sent_it_with_its_tokens_counted() {
+    let stack = Stack::start(base_policy()).await;
+    let mut body = rerank_body("what?", json!(["one", "two"]));
+    body["top_n"] = json!(1);
+    let (status, headers, reply) = stack.post_to(RERANK, Some(KEY), body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["results"][1]["relevance_score"], 0.5);
+    assert_eq!(header(&headers, "x-vanllm-input-verdict"), Some("PASS"));
+    assert_eq!(stack.route_bodies("rerank"), [body]);
+    let events = stack.usage(1).await;
+    assert_eq!(tokens(&events[0]), (9, 0, false));
+    assert_eq!(events[0]["model"], "rerank-test");
+}
+
+#[tokio::test]
+async fn pii_is_redacted_from_the_query_and_every_document_field() {
+    let stack = Stack::start(base_policy()).await;
+    let mut body = rerank_body(
+        &format!("whose SSN is {SSN}"),
+        json!([
+            format!("plain {SSN}"),
+            {"author": format!("by {SSN}"), "text": "clean"}
+        ]),
+    );
+    body["return_documents"] = json!(true);
+    let (status, headers, reply) = stack.post_to(RERANK, Some(KEY), body).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(header(&headers, "x-vanllm-input-verdict"), Some("REDACT"));
+    let seen = &stack.route_bodies("rerank")[0];
+    assert_eq!(seen["query"], "whose SSN is [REDACTED]");
+    assert_eq!(
+        seen["documents"],
+        json!(["plain [REDACTED]", {"author": "by [REDACTED]", "text": "clean"}])
+    );
+    // The documents a caller asks to get back are the ones the model saw.
+    assert!(!reply.to_string().contains(SSN), "{reply}");
+}
+
+#[tokio::test]
+async fn a_blocked_rerank_names_the_query_or_the_documents() {
+    let stack = Stack::start(policy_with(json!({
+        "non_generative_guardrails": [{"guardrail_id": "jailbreak-v1"}]
+    })))
+    .await;
+    let body = rerank_body(JAILBREAK, json!(["clean"]));
+    let (status, headers, reply) = stack.post_to(RERANK, Some(KEY), body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert!(error_message(&reply).ends_with("the query."), "{reply}");
+    assert_eq!(header(&headers, "x-vanllm-blocked"), Some("true"));
+
+    let body = rerank_body("clean", json!(["clean", {"a": "clean", "b": JAILBREAK}]));
+    let (status, _, reply) = stack.post_to(RERANK, Some(KEY), body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert!(error_message(&reply).ends_with("documents 1."), "{reply}");
+    assert!(!reply.to_string().contains(JAILBREAK), "{reply}");
+    assert!(stack.route_bodies("rerank").is_empty());
+}
+
+#[tokio::test]
+async fn rerank_usage_is_estimated_when_the_model_counts_only_search_units() {
+    let stack = Stack::start(base_policy()).await;
+    let mut body = rerank_body("12345678", json!(["12345678"]));
+    body["user"] = json!(NO_USAGE);
+    let (status, _, _) = stack.post_to(RERANK, Some(KEY), body).await;
+    assert_eq!(status, StatusCode::OK);
+    let events = stack.usage(1).await;
+    assert_eq!(tokens(&events[0]), (4, 0, true));
+}
+
+#[tokio::test]
+async fn rerank_honours_the_keys_scope_and_budget() {
+    let stack = Stack::start(base_policy()).await;
+    stack.scope_key(models_scope(&["other"]));
+    let body = rerank_body("q", json!(["d"]));
+    let (status, _, reply) = stack.post_to(RERANK, Some(SCOPED_KEY), body.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(reply["error"]["code"], "model_not_allowed");
+
+    stack.scope_key(budget_scope(true, "key", &["rerank-test"]));
+    let (status, _, reply) = stack.post_to(RERANK, Some(SCOPED_KEY), body.clone()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{reply}");
+
+    stack.scope_key(budget_scope(false, "key", &["other"]));
+    let (status, _, reply) = stack.post_to(RERANK, Some(SCOPED_KEY), body).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
+    assert_eq!(reply["error"]["code"], "model_not_priced");
+    assert!(stack.route_bodies("rerank").is_empty());
+}
+
+#[tokio::test]
+async fn bad_rerank_requests_get_openai_errors() {
+    let stack = Stack::start(base_policy()).await;
+    for body in [
+        json!({"query": "q", "documents": ["d"]}),
+        json!({"model": "m", "documents": ["d"]}),
+        json!({"model": "m", "query": "q"}),
+        json!({"model": "m", "query": "q", "documents": []}),
+        json!({"model": "m", "query": "q", "documents": [{"text": 1}]}),
+    ] {
+        let (status, _, reply) = stack.post_to(RERANK, Some(KEY), body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {reply}");
+    }
+    let (status, _, _) = stack
+        .post_to(RERANK, None, rerank_body("q", json!(["d"])))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+// Outages are kept apart ----------------------------------------------------
+
+#[tokio::test]
+async fn one_routes_outage_does_not_stop_the_others() {
+    let stack = Stack::start_with(
+        base_policy(),
+        TOKEN,
+        &[("GATEWAY_CIRCUIT_FAILURE_THRESHOLD", "1")],
+    )
+    .await;
+    stack.llm.knobs.lock().unwrap().failing.push("rerank");
+    let rerank = rerank_body("q", json!(["d"]));
+    let (status, _, _) = stack.post_to(RERANK, Some(KEY), rerank.clone()).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    // Its breaker is open now: the model is not called again.
+    let (status, _, _) = stack.post_to(RERANK, Some(KEY), rerank).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(stack.route_bodies("rerank").len(), 1);
+
+    let (status, _, _) = stack
+        .post_to(MODERATIONS, Some(KEY), json!({"input": "hi"}))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = stack.embed(Some(KEY), embed_body(json!("hi"))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = stack.openai(Some(KEY), openai_body(user("hi"))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // A legacy completion goes through the chat breaker: same models.
+    stack.llm.knobs.lock().unwrap().failing.push("completions");
+    let (status, _, _) = stack
+        .post_to(COMPLETIONS, Some(KEY), prompt_body(json!("hi")))
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let (status, _, _) = stack.openai(Some(KEY), openai_body(user("hi"))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn every_route_sends_the_litellm_key() {
+    let stack = Stack::start_with(
+        base_policy(),
+        TOKEN,
+        &[("GATEWAY_LITELLM_API_KEY", "sk-master")],
+    )
+    .await;
+    let calls = [
+        (COMPLETIONS, prompt_body(json!("hi"))),
+        (MODERATIONS, json!({"input": "hi"})),
+        (RERANK, rerank_body("q", json!(["d"]))),
+    ];
+    for (path, body) in calls {
+        let (status, _, reply) = stack.post_to(path, Some(KEY), body).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {reply}");
+    }
+    let expected = Some("Bearer sk-master".to_owned());
+    assert_eq!(
+        stack.llm.knobs.lock().unwrap().authorizations,
+        [expected.clone(), expected.clone(), expected]
+    );
 }
